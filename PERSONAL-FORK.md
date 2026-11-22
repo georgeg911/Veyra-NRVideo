@@ -22,6 +22,9 @@ upstream.
 - Multi-part videos and collections: every episode is queued into the playlist with the
   site's own titles, and the row that is playing is highlighted.
 - Chinese / English / bilingual CC subtitles, switchable in Settings.
+- Bilingual cues render the Chinese line larger than the English one, each line centred on
+  its own. Ordinary multi-line cues keep a single size — the two cases are distinguished by
+  an explicit flag, not by "contains a newline".
 - Danmaku, with its own toggle.
 - Audio mirror rotation: when a CDN edge drops, the next one listed by the playurl
   response is used instead of reopening the same dead address.
@@ -72,6 +75,8 @@ upstream.
 - 直接粘贴 B 站页面网址播放，播放器内和浏览器扩展两个入口都支持。
 - 多P 视频与合集：全部分集带站内真实标题加入播放列表，正在播的那一条高亮显示。
 - 中文 / 英文 / 双语 CC 字幕，设置里可切换。
+- 双语时中文那行比英文大，两行各自居中；普通多行字幕保持同一字号——两者靠显式标记
+  区分，而不是靠「文本里有没有换行」。
 - 弹幕，带独立开关。
 - 音频镜像轮换：某个 CDN 边缘挂掉时，改用 playurl 返回的下一个镜像，而不是反复重开
   那个已经失效的地址。

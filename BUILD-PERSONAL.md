@@ -6,7 +6,8 @@ This document describes how this branch (`custom/2.2.0`) was built. It is writte
 reproducibility — if the original machine is gone, this is what you need to rebuild it.
 
 > This is a **personal fork**, not an upstream branch. See [PERSONAL-FORK.md](PERSONAL-FORK.md)
-> for what it changes.
+> for what it changes, and `HANDOFF.md` / `MY_WORK.md` for current state and working notes
+> (both local-only, excluded by `.gitignore`).
 
 ---
 
@@ -125,9 +126,34 @@ Get-ChildItem <build> -Recurse -Filter *.obj -File | ForEach-Object {
 ctest --test-dir <build> --output-on-failure
 ```
 
-Ten suites. The playlist suite needs a writable fixture directory as `argv[1]`; without it
-the test exits immediately with code 2 and prints nothing, which looks like a pass if you
-only check the exit code of the wrapper script.
+Ten suites. Two traps, both cost a full round of false verification (2026-11-22):
+
+**Trap 1 — missing DLLs look like a pass.** The test binaries link FFmpeg
+(`avformat-63.dll`, `avcodec-63.dll`, `avutil-61.dll`, `swresample-7.dll`), but those live
+in the **deploy directory**, not in `<build>`. Without them the process dies with
+`0xC0000135` before `wmain` runs. A `cmd` wrapper that decides by `if errorlevel 1` treats
+that as **0** and prints `ok` — nine suites reported `ALL_PASSED` while not one of them
+had actually executed. Put the deploy directory on `PATH` and read the real exit code:
+
+```powershell
+$env:PATH = "<deploy>;<build>;<Qt>\bin;$env:PATH"
+$p = Start-Process -FilePath ".\$name.exe" -Wait -PassThru -NoNewWindow
+if ($p.ExitCode -ne 0) { "FAIL $name" }
+```
+
+**Trap 2 — suites that need a fixture argument.** These exit with code 2 when the argument
+is missing, by design (`if (argc != N) return 2;`):
+
+| Suite | Needs |
+|---|---|
+| `veyra_playlist_tests` | a writable fixture directory |
+| `veyra_subtitle_format_tests` | two PGS fixtures |
+| `veyra_subtitle_loading_tests` | a media file with text subtitle tracks |
+| `veyra_subtitle_text_tests` | one SRT / subtitle file |
+| `veyra_bitmap_subtitle_tests` | one PGS/SUP file |
+
+Exit code 2 from these means **skipped, not failed**. Treat it as skipped; do not count it
+as a pass.
 
 ---
 
@@ -155,7 +181,8 @@ launcher pointing at a stale binary, and the UI you see will not match the code 
 本文档说明分支 `custom/2.2.0` 是怎么构建出来的，目的是**可复现**——如果原机器没了，
 照这个能重新构建出来。
 
-> 这是**个人定制分支**，不是上游分支。改了什么见 [PERSONAL-FORK.md](PERSONAL-FORK.md)。
+> 这是**个人定制分支**，不是上游分支。改了什么见 [PERSONAL-FORK.md](PERSONAL-FORK.md)；
+> 当前状态与工作笔记见 `HANDOFF.md` / `MY_WORK.md`（这两份只在本机，被 `.gitignore` 排除）。
 
 ### 1. 环境要求
 
@@ -202,8 +229,35 @@ cmake --build <build> -j 16
 
 ### 4. 测试
 
-十个套件。播放列表测试需要一个可写的 fixture 目录作为 `argv[1]`，不给的话测试立刻
-以退出码 2 结束且没有任何输出——如果只看包装脚本的退出码，会误以为是通过的。
+```bat
+ctest --test-dir <build> --output-on-failure
+```
+
+十个套件。有两个坑，各花掉过一整轮假验证（2026-11-22）：
+
+**坑一：缺 DLL 会被误判成通过。** 测试程序链接了 FFmpeg（`avformat-63.dll`、
+`avcodec-63.dll`、`avutil-61.dll`、`swresample-7.dll`），但这几个 DLL 只在**部署目录**里，
+`<build>` 里没有。缺了就在 `wmain` 之前以 `0xC0000135` 退出。用 `if errorlevel 1` 判定的
+批处理会把高位退出码当成 **0**，于是 9 个套件整齐输出 `ok`、报告 `ALL_PASSED`，
+而实际上一个都没跑。正确做法：把部署目录加进 `PATH`，并读真实退出码：
+
+```powershell
+$env:PATH = "<部署目录>;<build>;<Qt>\bin;$env:PATH"
+$p = Start-Process -FilePath ".\$name.exe" -Wait -PassThru -NoNewWindow
+if ($p.ExitCode -ne 0) { "FAIL $name" }
+```
+
+**坑二：需要参数的套件。** 以下套件缺参数时按设计返回退出码 2（`if (argc != N) return 2;`）：
+
+| 套件 | 需要什么 |
+|---|---|
+| `veyra_playlist_tests` | 一个可写的 fixture 目录 |
+| `veyra_subtitle_format_tests` | 两个 PGS 素材 |
+| `veyra_subtitle_loading_tests` | 含文本字幕轨的媒体文件 |
+| `veyra_subtitle_text_tests` | 一个 SRT / 字幕文件 |
+| `veyra_bitmap_subtitle_tests` | 一个 PGS/SUP 素材 |
+
+这些套件返回 2 是**跳过，不是失败**；但也不能算通过。
 
 ### 5. 部署结构
 
