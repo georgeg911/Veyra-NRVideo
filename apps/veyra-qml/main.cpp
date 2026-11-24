@@ -1175,7 +1175,7 @@ static int runApplication(int argc, char** argv, QString& restartProgram, QStrin
         // so auto-resume at 600 ms used to open the previous video first, and by the
         // time the protocol callback ran the resolver was busy - the part list was never
         // queued and nothing was highlighted.
-        QTimer::singleShot(600, &bridge, [&bridge] { bridge.autoResumeLastSource(); });
+        QTimer::singleShot(600, &bridge, [&bridge] { bridge.autoResumeLastSource(true); });
     }
     engine.loadFromModule("Veyra", "Main");
 

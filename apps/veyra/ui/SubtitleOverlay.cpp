@@ -188,13 +188,19 @@ void updateSubtitleOverlay(HWND h,const std::vector<SubtitleLine>& lines,const S
             // rectangle can silently omit the end of a long cue before fitting.
             auto measure=[&](float size){Font font(use,size,toFontStyle(line.style.bold,line.style.italic),UnitPixel);RectF bounds;
                 graphics.MeasureString(text.c_str(),int(text.size()),&font,RectF(0,0,availableWidth,1e7f),&format,&bounds);return bounds;};
+            // 显式「按行数适配」：在整条 cue 的文本上求出缩放比，再套给每个块。
+            // Explicit fit-to-lines: derive the ratio from the whole cue text, then
+            // apply it to every block the cue is split into.
+            double fitScale=1.0;
             if(!line.maximumLines&&!positioned&&view.fitToLines&&view.targetLines>0){
                 const float minimum=float(dip(h,12));
+                const float initial=fontPixels;
                 for(int attempt=0;attempt<24&&fontPixels>minimum;++attempt){
                     Font font(use,fontPixels,toFontStyle(line.style.bold,line.style.italic),UnitPixel);
                     if(measure(fontPixels).Height<=font.GetHeight(&graphics)*view.targetLines+1)break;
                     fontPixels=std::max(minimum,fontPixels*.9f);
                 }
+                if(initial>0)fitScale=double(fontPixels/std::max(1.0f,initial));
             }
             std::wstring primaryText=line.text;
             std::wstring secondaryText;
@@ -236,7 +242,7 @@ void updateSubtitleOverlay(HWND h,const std::vector<SubtitleLine>& lines,const S
                 // A live-caption line may carry its own scale and shadow distance.
                 const double scale=line.scaleOverride.value_or(1.0);
                 const float blockWidth=positioned?layoutWidth:std::max(1.0f,layoutWidth-float(dip(h,std::max(0.0,target.style.marginL)+std::max(0.0,target.style.marginR))));
-                float pixels=float(dip(h,logicalSize*sizeScale*scale));
+                float pixels=float(dip(h,logicalSize*sizeScale*scale*fitScale));
                 ellipsize(renderText,pixels);
                 auto measureOne=[&](float size){Font font(use,size,toFontStyle(target.style.bold,target.style.italic),UnitPixel);RectF bounds;
                     graphics.MeasureString(renderText.c_str(),int(renderText.size()),&font,RectF(0,0,blockWidth,1e7f),&format,&bounds);return bounds;};
@@ -251,7 +257,8 @@ void updateSubtitleOverlay(HWND h,const std::vector<SubtitleLine>& lines,const S
                 const auto measured=measureOne(pixels);
                 target.path->AddString(renderText.c_str(),int(renderText.size()),use,toFontStyle(target.style.bold,target.style.italic),pixels,RectF(0,0,blockWidth,std::max(measured.Height+pixels*2,1.0f)),&format);
                 target.path->GetBounds(&target.bounds);
-                if(line.shadowOffset)target.style.shadow=*line.shadowOffset;
+                // A caller-supplied distance wins; 0 explicitly disables the shadow.
+                target.shadowOffset=line.shadowOffset.value_or(target.style.shadow>0?target.style.shadow:(view.outline?1.8:0.0));
                 if(positioned){
                     target.positioned=true;
                     target.positionX=float(line.posX)*float(width);

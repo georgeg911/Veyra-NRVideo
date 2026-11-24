@@ -50,8 +50,10 @@ Window {
         Qt.callLater(function() { list.positionViewAtIndex(playlist.currentIndex, ListView.Contain) })
     }
     onVisibleChanged: {
-        if (!visible) finishDrag(false)
-        else revealCurrent()
+        if (!visible) {
+            finishDrag(false)
+            clearHistoryConfirm.close()
+        } else revealCurrent()
     }
     function removeSelected() {
         const row = playlist.indexOfPath(selectedPath)
@@ -71,10 +73,6 @@ Window {
         dragging = false; dragPath = ""
     }
     onClosing: event => { event.accepted = false; hide() }
-    onVisibleChanged: if (!visible) {
-        finishDrag(false)
-        clearHistoryConfirm.close()
-    }
     Connections {
         target: win.playlist
         function onError(text) { win.failure = text; errorTimer.restart() }
