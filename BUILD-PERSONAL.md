@@ -162,7 +162,7 @@ as a pass.
 The player is deployed as a portable directory:
 
 ```
-Veyra-2.2.0-NVIDIA-win64-portable/
+Veyra-2.2.1-NVIDIA-win64-portable/
   veyra_qml_ui.exe            <- the customization
   veyra_qml_ui.exe.custom     <- byte-identical copy, used by the launcher
   veyra_qml_ui.exe.orig       <- author's original binary, never modified
