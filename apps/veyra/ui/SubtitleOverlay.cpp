@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cwctype>
 #include <format>
 #include <memory>
 #include <string>
@@ -39,7 +40,9 @@ std::wstring signatureOf(const std::vector<SubtitleLine>& lines,const SubtitleVi
     for(const auto& line:lines){
         signature+=std::format(L"{}:{}|{:08X}|{:08X}|{}:{}|{}|{}|{}|{}|{}|",line.text.size(),line.text,line.style.primary,line.style.outline,line.style.font.size(),line.style.font,
             line.style.size,line.style.alignment,line.alignOverride,line.secondary?1:0,line.bilingual?1:0);
-        signature+=std::format(L"{}:{}:{}:{}|",reinterpret_cast<uintptr_t>(line.bitmap.get()),reinterpret_cast<uintptr_t>(line.ass.get()),line.posX,line.posY);
+        signature+=std::format(L"{}:{}:{}:{}:{}:{}:{}|",reinterpret_cast<uintptr_t>(line.bitmap.get()),
+            reinterpret_cast<uintptr_t>(line.ass.get()),line.posX,line.posY,line.maximumLines,
+            line.scaleOverride.value_or(-1),line.shadowOffset.value_or(-1));
         const auto& s=line.style;
         signature+=std::format(L"{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|",s.back,s.outlineWidth,s.shadow,s.marginL,s.marginR,s.marginV,s.bold,s.italic,s.background,s.font.size());
     }
@@ -53,6 +56,7 @@ struct Line {
     std::unique_ptr<Gdiplus::GraphicsPath> path;
     Gdiplus::RectF bounds{};
     engine::SubtitleStyle style;
+    double shadowOffset=0;
     bool positioned=false;
     float positionX=0,positionY=0;
 };
@@ -155,9 +159,10 @@ void updateSubtitleOverlay(HWND h,const std::vector<SubtitleLine>& lines,const S
             Line entry;
             entry.path=std::make_unique<Gdiplus::GraphicsPath>();
             entry.style=line.style;
+            entry.shadowOffset=line.shadowOffset.value_or(line.style.shadow>0?line.style.shadow:(view.outline?1.8:0.0));
             if(line.alignOverride>=1&&line.alignOverride<=9)entry.style.alignment=line.alignOverride;
             if(entry.style.alignment<1||entry.style.alignment>9)entry.style.alignment=2;
-            const double logicalSize=std::max(8.0,(line.style.size>0?line.style.size:24.0)*view.scale);
+            const double logicalSize=std::max(8.0,(line.style.size>0?line.style.size:24.0)*line.scaleOverride.value_or(view.scale));
             const std::wstring family=!view.fontOverride.empty()?view.fontOverride:(line.style.font.empty()?L"Microsoft YaHei UI":line.style.font);
             FontFamily requested(family.c_str());
             FontFamily* use=requested.IsAvailable()?&requested:&fallbackFamily;
@@ -175,34 +180,21 @@ void updateSubtitleOverlay(HWND h,const std::vector<SubtitleLine>& lines,const S
             format.SetAlignment(horizontalOf(entry.style.alignment));
             format.SetLineAlignment(StringAlignmentNear);
             format.SetFormatFlags(StringFormatFlagsNoClip|StringFormatFlagsMeasureTrailingSpaces);
-            // 双语 cue 拆成两条独立的 entry 分别排版：中文那行按原字号（稍放大），
-            // 英文那行缩小一些。这样两行各有自己的 GraphicsPath，堆叠逻辑会把它们
-            // 当作两个块上下排列，而同一个 path 里的两行只能共用一个字号。
-            // A bilingual cue is laid out as two separate entries: the Chinese line at the
-            // user's size (slightly enlarged), the English one smaller. Each gets its own
-            // GraphicsPath so the stacking logic places them as two blocks; lines inside one
-            // path can only share a single font size.
+            auto text=line.text;
             const bool positioned=line.posX>=0&&line.posY>=0;
-            // 显式「按行数适配」（fitToLines）：原先把整条 cue 一起量、缩到不超过
-            // targetLines 行高。拆分成两个块之后，必须先在整条 cue 的文本上求出这个
-            // 缩放比，再把同一个比值套给每一块；否则「按行数适配」这个选项会失效。
-            // Explicit fit-to-lines used to measure the whole cue and shrink it until it
-            // fitted targetLines. After splitting into blocks the ratio must be computed on
-            // the whole cue text first and then applied to each block, or the option silently
-            // stops working.
-            double fitScale=1.0;
-            if(!positioned&&view.fitToLines&&view.targetLines>0){
-                const float minimum=float(dip(h,10));
-                const float initial=float(dip(h,logicalSize));
-                float size=initial;
-                for(int attempt=0;attempt<24&&size>minimum;++attempt){
-                    Font font(use,size,toFontStyle(entry.style.bold,entry.style.italic),UnitPixel);
-                    RectF bounds;
-                    graphics.MeasureString(line.text.c_str(),int(line.text.size()),&font,RectF(0,0,layoutWidth,1e7f),&format,&bounds);
-                    if(bounds.Height<=font.GetHeight(&graphics)*view.targetLines+1)break;
-                    size=std::max(minimum,size*.9f);
+            const float availableWidth=positioned?layoutWidth:std::max(1.0f,layoutWidth-float(dip(h,std::max(0.0,line.style.marginL)+std::max(0.0,line.style.marginR))));
+            float fontPixels=float(dip(h,logicalSize));
+            // Measure the complete cue without a height cap. A two-screen
+            // rectangle can silently omit the end of a long cue before fitting.
+            auto measure=[&](float size){Font font(use,size,toFontStyle(line.style.bold,line.style.italic),UnitPixel);RectF bounds;
+                graphics.MeasureString(text.c_str(),int(text.size()),&font,RectF(0,0,availableWidth,1e7f),&format,&bounds);return bounds;};
+            if(!line.maximumLines&&!positioned&&view.fitToLines&&view.targetLines>0){
+                const float minimum=float(dip(h,12));
+                for(int attempt=0;attempt<24&&fontPixels>minimum;++attempt){
+                    Font font(use,fontPixels,toFontStyle(line.style.bold,line.style.italic),UnitPixel);
+                    if(measure(fontPixels).Height<=font.GetHeight(&graphics)*view.targetLines+1)break;
+                    fontPixels=std::max(minimum,fontPixels*.9f);
                 }
-                if(initial>0)fitScale=double(size/std::max(1.0f,initial));
             }
             std::wstring primaryText=line.text;
             std::wstring secondaryText;
@@ -210,25 +202,56 @@ void updateSubtitleOverlay(HWND h,const std::vector<SubtitleLine>& lines,const S
                 primaryText=line.text.substr(0,newlinePos);
                 secondaryText=line.text.substr(newlinePos+1);
             }
-            auto layOne=[&](std::wstring text,double sizeScale,Line& target,const std::wstring& textOverride){
+            // Live captions may ellipsize to `maximumLines`; a bilingual cue is split
+            // into two blocks first, so the cap applies to each block's own text.
+            // GDI+ measures with the actual font and width so a Japanese sentence and
+            // an English sentence respect the same line cap.
+            auto ellipsize=[&](std::wstring& value,float size){
+                if(line.maximumLines<=0||value.empty())return;
+                Font font(use,size,toFontStyle(line.style.bold,line.style.italic),UnitPixel);
+                auto lineCount=[&](const std::wstring& candidate){
+                    RectF bounds;
+                    INT count=0,fitted=0;
+                    graphics.MeasureString(candidate.c_str(),INT(candidate.size()),&font,
+                        RectF(0,0,availableWidth,1e7f),&format,&bounds,&fitted,&count);
+                    return count;
+                };
+                if(lineCount(value)<=line.maximumLines)return;
+                size_t low=0,high=value.size();
+                while(low<high){
+                    const size_t middle=low+(high-low+1)/2;
+                    const std::wstring candidate=value.substr(0,middle)+L"\u2026";
+                    if(lineCount(candidate)<=line.maximumLines)low=middle;
+                    else high=middle-1;
+                }
+                if(low&&value[low-1]>=0xd800&&value[low-1]<=0xdbff)--low;
+                value.resize(low);
+                while(!value.empty()&&std::iswspace(value.back()))value.pop_back();
+                value+=L"\u2026";
+            };
+            auto layOne=[&](const std::wstring& source,double sizeScale,Line& target){
+                std::wstring renderText=source;
                 target.path=std::make_unique<Gdiplus::GraphicsPath>();
                 target.style=entry.style;
-                const auto& renderText=textOverride;
-                const float availableWidth=positioned?layoutWidth:std::max(1.0f,layoutWidth-float(dip(h,std::max(0.0,target.style.marginL)+std::max(0.0,target.style.marginR))));
-                float fontPixels=float(dip(h,logicalSize*sizeScale*fitScale));
+                // A live-caption line may carry its own scale and shadow distance.
+                const double scale=line.scaleOverride.value_or(1.0);
+                const float blockWidth=positioned?layoutWidth:std::max(1.0f,layoutWidth-float(dip(h,std::max(0.0,target.style.marginL)+std::max(0.0,target.style.marginR))));
+                float pixels=float(dip(h,logicalSize*sizeScale*scale));
+                ellipsize(renderText,pixels);
                 auto measureOne=[&](float size){Font font(use,size,toFontStyle(target.style.bold,target.style.italic),UnitPixel);RectF bounds;
-                    graphics.MeasureString(renderText.c_str(),int(renderText.size()),&font,RectF(0,0,availableWidth,1e7f),&format,&bounds);return bounds;};
+                    graphics.MeasureString(renderText.c_str(),int(renderText.size()),&font,RectF(0,0,blockWidth,1e7f),&format,&bounds);return bounds;};
                 // 宽度约束：长行不能横向冲出画面（英文往往比中文宽得多）。
                 // Width constraint: a long line must not run off the side (English is usually
                 // much wider than Chinese).
                 const float minimum=float(dip(h,10));
-                for(int attempt=0;attempt<16&&fontPixels>minimum;++attempt){
-                    if(measureOne(fontPixels).Width<=availableWidth+1)break;
-                    fontPixels=std::max(minimum,fontPixels*.92f);
+                for(int attempt=0;attempt<16&&pixels>minimum;++attempt){
+                    if(measureOne(pixels).Width<=blockWidth+1)break;
+                    pixels=std::max(minimum,pixels*.92f);
                 }
-                const auto measured=measureOne(fontPixels);
-                target.path->AddString(renderText.c_str(),int(renderText.size()),use,toFontStyle(target.style.bold,target.style.italic),fontPixels,RectF(0,0,availableWidth,std::max(measured.Height+fontPixels*2,1.0f)),&format);
+                const auto measured=measureOne(pixels);
+                target.path->AddString(renderText.c_str(),int(renderText.size()),use,toFontStyle(target.style.bold,target.style.italic),pixels,RectF(0,0,blockWidth,std::max(measured.Height+pixels*2,1.0f)),&format);
                 target.path->GetBounds(&target.bounds);
+                if(line.shadowOffset)target.style.shadow=*line.shadowOffset;
                 if(positioned){
                     target.positioned=true;
                     target.positionX=float(line.posX)*float(width);
@@ -239,12 +262,12 @@ void updateSubtitleOverlay(HWND h,const std::vector<SubtitleLine>& lines,const S
                 // 中文行放大 8%，英文行缩到 78%：英文更宽，同字号时视觉上会压过中文。
                 // Chinese up 8%, English down to 78%: English is wider and at the same size it
                 // visually overpowers the Chinese line.
-                Line zh;layOne(primaryText,1.08,zh,primaryText);
-                Line en;layOne(secondaryText,0.78,en,secondaryText);
+                Line zh;layOne(primaryText,1.08,zh);
+                Line en;layOne(secondaryText,0.78,en);
                 laid.push_back(std::move(zh));
                 laid.push_back(std::move(en));
             }else{
-                Line only;layOne(primaryText,1.0,only,primaryText);
+                Line only;layOne(primaryText,1.0,only);
                 laid.push_back(std::move(only));
             }
         }
@@ -298,7 +321,7 @@ void updateSubtitleOverlay(HWND h,const std::vector<SubtitleLine>& lines,const S
                 SolidBrush back(Color::MakeARGB(byte((style.back>>24)&0xFF),byte((style.back>>16)&0xFF),byte((style.back>>8)&0xFF),byte(style.back&0xFF)));
                 graphics.FillRectangle(&back,box);
             }
-            const float shadow=float(dip(h,style.shadow>0?style.shadow:(view.outline?1.8:0.0)));
+            const float shadow=float(dip(h,entry.shadowOffset));
             if(shadow>0.5f){
                 GraphicsPath shadowPath;
                 shadowPath.AddPath(entry.path.get(),FALSE);
