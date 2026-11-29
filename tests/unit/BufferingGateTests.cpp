@@ -19,6 +19,19 @@ BufferingGate makeGate() {
     limits.warmupMs = 0;
     return BufferingGate(limits);
 }
+// 预算写死在测试里，不跟默认值走：下面几组用例按「2 次重连后放弃」的
+// 时间轴数格子（5000/10000/15000），默认值从 2 提到 4 之后就对不上了。
+// 测试要验的是「用完预算就放弃」这个逻辑，不是产品默认用几次，
+// 所以这里显式钉住 2，默认值再怎么调都不影响这几组。
+// Pin the budget instead of inheriting the default: these cases count the
+// 5000/10000/15000 marks of a two-reconnect budget, and the product default
+// moved 2 -> 4. The subject here is the give-up logic, not the default value.
+BufferingGate makeGateWithBudget(int budget) {
+    veyra::engine::BufferingGateLimits limits;
+    limits.warmupMs = 0;
+    limits.reconnectBudget = budget;
+    return BufferingGate(limits);
+}
 }  // namespace
 
 int main() {
@@ -74,7 +87,7 @@ int main() {
     }
     // 5 秒窗口、重连预算、放弃。
     {
-        auto g = makeGate();
+        auto g = makeGateWithBudget(2);
         g.update(true, 100.0, 100.0, 0);
         check(g.update(true, 100.0, 100.0, 4999) == BufferingGate::Action::None, "nothing happens before 5 s");
         check(g.update(true, 100.0, 100.0, 5000) == BufferingGate::Action::Reconnect, "5 s of dryness asks for a reconnect");
@@ -96,13 +109,32 @@ int main() {
     }
     // 重连也失败：解除保持、保留「已放弃」—— 引擎据此提示一次，画面不再被冻住。
     {
-        auto g = makeGate();
+        auto g = makeGateWithBudget(2);
         g.update(true, 100.0, 100.0, 0);
         g.update(true, 100.0, 100.0, 5000);
         g.update(true, 100.0, 100.0, 10000);
         check(g.update(true, 100.0, 100.0, 15000) == BufferingGate::Action::GiveUp, "a third dry window gives up");
         g.abandon();
         check(!g.holding() && g.gaveUp(), "abandon releases the hold but keeps giving up");
+    }
+    // 默认预算：产品给 4 次（拔网线时前几次必然失败），用完才放弃。
+    // 注意默认 warmupMs=2000：第一次 update 只记起点，宽限期内不保持也不计时，
+    // 所以要先跨过宽限期再开始数 5 秒窗口，否则前两次会落在宽限里。
+    {
+        BufferingGate g;   // 默认 warmup 2000 / reconnectAfter 5000 / budget 4
+        long long t = 0;
+        g.update(true, 100.0, 100.0, t);        // 记起点，宽限期开始
+        t += 2100;                              // 跨过 warmup，此时才真正进入保持
+        g.update(true, 100.0, 100.0, t);
+        for (int i = 0; i < 4; ++i) {
+            t += 5000;
+            check(g.update(true, 100.0, 100.0, t) == BufferingGate::Action::Reconnect,
+                  "the default budget allows four reconnects");
+        }
+        t += 5000;
+        check(g.update(true, 100.0, 100.0, t) == BufferingGate::Action::GiveUp,
+              "the default budget gives up only after four reconnects");
+        check(g.reconnects() == 4, "the default budget spent exactly four reconnects");
     }
     // 跳转或换音轨之后重新宽限：清空再填不算断流，但重连计数不重置。
     {

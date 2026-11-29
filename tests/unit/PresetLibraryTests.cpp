@@ -1568,7 +1568,18 @@ __declspec(noinline) void testHalfRateVariants() {
         {std::ofstream file(legacyFile,std::ios::binary);file<<legacyBytes;}
         PresetLibrary legacy(scratch(L"legacy-auto-import.v1"));legacy.setIncludeBuiltins(false);
         std::wstring importedName;
-        check(legacy.load()&&legacy.importFile(legacyFile,importedName)&&legacy.entries().size()==1&&legacy.entries()[0]==original,
+        // 2026-11-29 恢复「自动选择倍率」后，v22 起的这个槽位不再是被忽略的占位：
+        // 导入端会把它读进 chain.fgAutoMultiplier。原断言拿整体 == original 比对，
+        // 而 original 的这个字段是 false，把文件里的位改成 1 之后必然不等 —— 那测的是
+        // 「有没有忽略该字段」，正是本功能要反过来做的事。
+        // 现在按真实语义断言：其余字段全部保留，只有这个标志位按文件里的值生效。
+        // Restoring "auto multiplier" on 2026-11-29 made this v22 slot meaningful again,
+        // so comparing the whole entry against `original` (whose flag is false) can never
+        // hold once the bit is set to 1. Assert the real contract instead: everything else
+        // is preserved and only the flag follows the file.
+        auto expected=original;expected.chain.fgAutoMultiplier=true;
+        check(legacy.load()&&legacy.importFile(legacyFile,importedName)&&legacy.entries().size()==1&&
+              legacy.entries()[0]==expected&&legacy.entries()[0].chain.fgAutoMultiplier,
               "legacy auto FG: import enabled bit and preserve explicit settings");
     }
     check(reopened.erase(1),"half-rate variants: delete original-only preset");
