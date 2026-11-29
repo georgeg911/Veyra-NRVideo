@@ -120,6 +120,58 @@ Get-ChildItem <build> -Recurse -Filter *.obj -File | ForEach-Object {
 
 ---
 
+### The `/showIncludes` probe must stay `ENCODING NONE` + report-only
+
+`CMakeLists.txt` probes the localized MSVC `/showIncludes` prefix. Two changes in upstream
+history touch that block, and **both are needed at once**:
+
+| Change | What it does | Must keep? |
+|---|---|---|
+| `ENCODING NONE` (upstream #305) | Ninja matches the prefix against the compiler's **raw bytes**. Decoding them through the console code page makes Ninja record zero header dependencies, so editing a header schedules no rebuild. | **Yes** |
+| report-only (upstream #167) | Never assign `CMAKE_CL_SHOWINCLUDES_PREFIX`. CMake reads that variable while `project()` enables each language, so assigning it afterwards cannot affect the configure - and on CMake 3.31.6 with Ninja it also stops the generator from writing `CMakeFiles/rules.ninja`. | **Yes** |
+
+Upstream #305 reintroduced the assignment while keeping `ENCODING NONE`, so after merging
+2.2.2 an **empty build directory** configures "successfully" but produces no
+`CMakeFiles/rules.ninja`, and every build fails with:
+
+```
+ninja: error: build.ninja:35: loading 'CMakeFiles\rules.ninja':
+The system cannot find the file specified.
+```
+
+This only shows up on a localized Windows install (zh-CN here: `AUTO` decodes
+`注意: 包含文件:` from GBK, changing the bytes) **and** only from an empty build tree - an
+incremental configure never re-runs the generator, which is why it hides after the first
+successful configure. Ready-made caches therefore do not protect you.
+
+When merging a future upstream release, check that block still looks like this:
+
+```cmake
+    RESULT_VARIABLE VEYRA_INCLUDE_RESULT ENCODING NONE)
+...
+  # report-only: never set CMAKE_CL_SHOWINCLUDES_PREFIX here
+  set(VEYRA_INCLUDE_PREFIX "${CMAKE_MATCH_2}")
+  file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/cl-showincludes-prefix.txt" "${VEYRA_INCLUDE_PREFIX}\n")
+  if(NOT CMAKE_CL_SHOWINCLUDES_PREFIX STREQUAL VEYRA_INCLUDE_PREFIX)
+    message(STATUS "... pass -DCMAKE_CL_SHOWINCLUDES_PREFIX=<prefix> at configure time.")
+  endif()
+```
+
+Verify with two cheap checks after configuring from an empty directory:
+
+```bat
+:: 1. the generator wrote the rules file (expect a few hundred KB)
+dir <build>\CMakeFiles\rules.ninja
+
+:: 2. touching a header schedules work (expect a non-zero count)
+ninja -C <build> -n | find /c "Building CXX"
+```
+
+If `rules.ninja` is missing, the block lost the report-only form. If touching a header
+schedules nothing, it lost `ENCODING NONE`.
+
+---
+
 ## 4. Tests
 
 ```bat
@@ -226,6 +278,53 @@ cmake --build <build> -j 16
 
 **改过广泛包含的头文件后必须全量重建**（回收 `.obj`），否则会得到目标文件布局不一致的
 二进制，启动时崩在 `0xC0000005` 低偏移处。
+
+#### `/showIncludes` 探测必须是 `ENCODING NONE` + report-only
+
+`CMakeLists.txt` 里有一段探测中文 MSVC `/showIncludes` 前缀的代码。上游历史上有两次改动
+碰过它，**两个都必须保留**：
+
+| 改动 | 作用 | 必须保留 |
+|---|---|---|
+| `ENCODING NONE`（上游 #305）| Ninja 拿编译器的**原始字节**去匹配前缀。用 `AUTO` 会按控制台代码页解码，字节一变，Ninja 记到 0 个头文件依赖，改 `.h` 不触发重编 | **是** |
+| report-only（上游 #167）| 不赋值 `CMAKE_CL_SHOWINCLUDES_PREFIX`。这个变量在 `project()` 启用各语言时就被读了，之后赋值对本次配置无效；而且在 CMake 3.31.6 + Ninja 下还会让生成器**不写 `CMakeFiles/rules.ninja`** | **是** |
+
+上游 #305 保留 `ENCODING NONE` 的同时把赋值加了回来。合完 2.2.2 后，**空构建目录**配置
+会「成功」，但 `CMakeFiles/rules.ninja` 不存在，构建报：
+
+```
+ninja: error: build.ninja:35: loading 'CMakeFiles\rules.ninja':
+The system cannot find the file specified.
+```
+
+只在**中文 Windows** 下出现（`AUTO` 把 `注意: 包含文件:` 从 GBK 解码成 UTF-8，字节变了），
+而且只在**空目录**下出现——增量配置不会重跑生成器，所以第一次配置成功后就被掩盖了。
+**现成的缓存目录救不了你。**
+
+每次合并上游后确认那段还是这个样子：
+
+```cmake
+    RESULT_VARIABLE VEYRA_INCLUDE_RESULT ENCODING NONE)
+...
+  # report-only：这里绝不 set CMAKE_CL_SHOWINCLUDES_PREFIX
+  set(VEYRA_INCLUDE_PREFIX "${CMAKE_MATCH_2}")
+  file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/cl-showincludes-prefix.txt" "${VEYRA_INCLUDE_PREFIX}\n")
+  if(NOT CMAKE_CL_SHOWINCLUDES_PREFIX STREQUAL VEYRA_INCLUDE_PREFIX)
+    message(STATUS "... pass -DCMAKE_CL_SHOWINCLUDES_PREFIX=<prefix> at configure time.")
+  endif()
+```
+
+空目录配置完后，用两条廉价检查验证：
+
+```bat
+:: 1. 生成器写出了规则文件（应是几百 KB）
+dir <build>\CMakeFiles\rules.ninja
+
+:: 2. 触碰头文件会排活（应是正数）
+ninja -C <build> -n | find /c "Building CXX"
+```
+
+`rules.ninja` 缺失 = 报告式写法丢了；触碰头文件没排活 = `ENCODING NONE` 丢了。
 
 ### 4. 测试
 
