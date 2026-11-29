@@ -635,15 +635,15 @@ bool FFmpegDemuxer::seekToUs(int64_t targetUs,bool byUser)
     // make the first frames after a seek pair against stale layer pictures.
     for (auto*& stale : elPending_) av_packet_free(&stale);
     elPending_.clear();
-    const int64_t target = av_rescale_q(targetUs + startTimeUs(), { 1, 1000000 },
-        AVRational{1, AV_TIME_BASE});
     // 容错模式下 seek 要扫过空洞，必须给预算：无上限会把读取线程卡几十秒，
     // 主循环在等它，表现就是画面冻住（实测 engine-hang 8 秒、帧率掉到 50）。
     // Tolerant seeks scan across holes and need a budget: unbounded blocking stalls the read
     // thread for tens of seconds while the main loop waits (measured: 8 s engine-hang,
     // frame rate down to 50).
+    // 2.2.2 把时间戳偏移与 MPEG-TS 首个 GOP 的回退收进了 seekMediaInput()，沿用它，
+    // 只保留本地的预算选择。
     if (tolerant_) interrupt_.armBounded(); else interrupt_.arm();
-    const int result = av_seek_frame(context_, -1, target, AVSEEK_FLAG_BACKWARD);
+    const int result = seekMediaInput(*context_, targetUs, startTimeUs());
     interrupt_.disarm();
     if (result < 0) {
         char errorText[AV_ERROR_MAX_STRING_SIZE]{};

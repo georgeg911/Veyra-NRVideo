@@ -1,4 +1,6 @@
 #include "veyra/ui/PlaylistModel.h"
+#include "veyra/media/NetworkScheme.h"
+#include "veyra/ui/NetworkHistory.h"
 #include <QCollator>
 #include <QDateTime>
 #include <QDir>
@@ -27,6 +29,12 @@
 namespace veyra::ui {
 namespace {
 constexpr int maxEntries = 10000, maxJobs = 16, maxVisited = 100000;
+constexpr qint64 maxStorageSize = 16 * 1024 * 1024;
+
+bool isNetworkPath(const QString& path) {
+    const auto colon = path.indexOf(u':');
+    return colon >= 3 && colon <= 5 && media::networkMediaInput(path.first(colon + 1).toStdWString());
+}
 bool reparse(const QFileInfo& info) {
     if (info.isSymLink()) return true;
 #ifdef Q_OS_WIN
@@ -53,17 +61,6 @@ PlaylistModel::~PlaylistModel() {
     if (saveTimer_.isActive()) save();
 }
 int PlaylistModel::rowCount(const QModelIndex& parent) const { return parent.isValid() ? 0 : count(); }
-bool PlaylistModel::isNetworkPath(const QString& path) {
-    // Anything with a scheme the engine can open. Checked before any QFileInfo/QDir
-    // call, because those mangle a URL: cleanPath turns "https://host/a?p=2" into
-    // "https:/host/a?p=2", and the entry could never be reopened.
-    const int colon = path.indexOf(QLatin1Char(':'));
-    if (colon <= 1 || colon > 8) return false;   // "C:\..." has the colon at 1
-    static const QStringList schemes{
-        QStringLiteral("http"), QStringLiteral("https"), QStringLiteral("rtsp"),
-        QStringLiteral("rtp"), QStringLiteral("udp"), QStringLiteral("rtmp")};
-    return schemes.contains(path.left(colon).toLower());
-}
 QString PlaylistModel::normalizedPath(const QString& path) {
     if (isNetworkPath(path)) return path;   // addresses are stored verbatim
     return QDir::cleanPath(QFileInfo(QDir::fromNativeSeparators(path)).absoluteFilePath());
@@ -112,6 +109,7 @@ QString fallbackSiteName(const QString& path) {
 } // namespace
 
 QString PlaylistModel::keyOf(const QString& path) {
+    if (isNetworkPath(path)) return path;
     auto value = normalizedPath(path);
     if (isNetworkPath(value)) {
         const QUrl url(value, QUrl::StrictMode);
@@ -132,6 +130,27 @@ QString PlaylistModel::keyOf(const QString& path) {
 #endif
     return value;
 }
+QString PlaylistModel::networkLabel(const QString& address) {
+    // Paths may carry credentials too. Show only the endpoint in UI and tooltips.
+    return QUrl(address).toDisplayString(QUrl::RemoveUserInfo | QUrl::RemovePath |
+                                         QUrl::RemoveQuery | QUrl::RemoveFragment);
+}
+PlaylistModel::Entry PlaylistModel::networkEntry(const ProtectedNetworkAddress& address) {
+    const auto path = QString::fromStdWString(address.address());
+    return {path, networkLabel(path), path, 0, 0, address.storage()};
+}
+void PlaylistModel::noteNetworkAddress(const ProtectedNetworkAddress& address) {
+    auto entry = networkEntry(address);
+    if (count() >= maxEntries || keys_.contains(entry.key)) return;
+    beginInsertRows({}, count(), count());
+    keys_.insert(entry.key);
+    entries_.push_back(std::move(entry));
+    endInsertRows();
+    emit countChanged();
+    emit currentChanged();
+    if (sort_ != Manual) sortBy(sort_);
+    else saveTimer_.start();
+}
 bool PlaylistModel::supported(const QString& path) {
     static const QSet<QString> suffixes{
         "mp4", "mkv", "mov", "avi", "webm", "ts", "m2ts", "mts", "m4v", "wmv",
@@ -150,19 +169,21 @@ QVariant PlaylistModel::data(const QModelIndex& index, int role) const {
     // A URL must not go through toNativeSeparators: on Windows it turns the slashes into
     // backslashes, and QML then feeds that mangled string to indexOfPath - which no longer
     // matches, so select-then-play / delete / drag-reorder silently stop working.
-    case PathRole: return network ? entry.path : QDir::toNativeSeparators(entry.path);
+    case PathRole: return entry.isNetwork() ? entry.path : QDir::toNativeSeparators(entry.path);
     // A site page has no file size and no modified time; showing "0 字节 · 1970-01-01"
     // reads like a broken file. Say what it actually is.
-    case SizeRole: return network ? tr("网络视频") : QLocale().formattedDataSize(entry.size);
-    case ModifiedRole: return network ? QString() : QDateTime::fromMSecsSinceEpoch(entry.modified).toString("yyyy-MM-dd HH:mm");
+    case SizeRole: return entry.isNetwork() ? tr("网络视频") : QLocale().formattedDataSize(entry.size);
+    case ModifiedRole: return entry.isNetwork() ? QString() : QDateTime::fromMSecsSinceEpoch(entry.modified).toString("yyyy-MM-dd HH:mm");
     case CurrentRole: return entry.key == currentKey_;
     case StateRole: return entry.key == currentKey_ ? state_ : QString();
+    case NetworkRole: return entry.isNetwork();
     default: return {};
     }
 }
 QHash<int, QByteArray> PlaylistModel::roleNames() const {
     return {{NameRole, "entryName"}, {PathRole, "entryPath"}, {SizeRole, "entrySize"},
-            {ModifiedRole, "entryModified"}, {CurrentRole, "entryCurrent"}, {StateRole, "entryState"}};
+            {ModifiedRole, "entryModified"}, {CurrentRole, "entryCurrent"}, {StateRole, "entryState"},
+            {NetworkRole, "entryNetwork"}};
 }
 int PlaylistModel::currentIndex() const {
     if (!currentKey_.isEmpty())
@@ -170,7 +191,9 @@ int PlaylistModel::currentIndex() const {
     return -1;
 }
 void PlaylistModel::setPlayback(const QString& path, const QString& state) {
+    if (path == currentPath_ && state == state_) return;
     const QString key = path.isEmpty() ? QString() : keyOf(path);
+    currentPath_ = path;
     if (key == currentKey_ && state == state_) return;
     const int before = currentIndex();
     currentKey_ = key; state_ = state;
@@ -205,7 +228,7 @@ void PlaylistModel::addPathsWithNames(const QStringList& paths, const QHash<QStr
     // No directory/file existence checks here: a network folder can be slow.
     Job job; job.generation = generation_.load();
     for (const auto& path : paths) {
-        if (!path.trimmed().isEmpty() && job.paths.size() < maxEntries) {
+        if (!path.trimmed().isEmpty() && job.paths.size() < maxEntries && !isNetworkPath(path)) {
             const auto normalized = normalizedPath(path);
             job.paths << normalized;
             // The caller's name wins over the one derived from the path.
@@ -243,7 +266,7 @@ PlaylistModel::Result PlaylistModel::scan(const Job& job, std::stop_token stop) 
         const auto path = normalizedPath(info.absoluteFilePath()), key = keyOf(path);
         if (found.contains(key)) return;
         found.insert(key);
-        result.entries.push_back({path, info.fileName(), key, info.size(), info.lastModified().toMSecsSinceEpoch()});
+        result.entries.push_back({path, info.fileName(), key, info.size(), info.lastModified().toMSecsSinceEpoch(), {}});
     };
     for (const auto& path : job.paths) {
         if (cancelled()) return {};
@@ -401,31 +424,28 @@ void PlaylistModel::retainSiteVideos(const QStringList& keepPaths) {
 }
 bool PlaylistModel::play(int row) {
     if (row < 0 || row >= count()) return false;
-    const QString path = entries_[row].path;
-    // A network address has no file to stat; the engine reports a bad one when it
-    // tries to open it. Local entries still fail here, which keeps "file moved or
-    // deleted" off the engine.
-    const bool network = isNetworkPath(path);
-    if (!network && !QFileInfo(path).isFile()) {
-        emit error(tr("文件不存在或已移动：%1").arg(QDir::toNativeSeparators(path)));
-        return false;
+    const auto& entry = entries_[row];
+    const QString path = entry.path;
+    if (entry.isNetwork()) {
+        emit playRequested(path);
+        return true;
     }
-    emit playRequested(network ? path : QDir::toNativeSeparators(path));
-    return true;
+    if (!QFileInfo(path).isFile()) { emit error(tr("文件不存在或已移动：%1").arg(QDir::toNativeSeparators(path))); return false; }
+    emit playRequested(QDir::toNativeSeparators(path)); return true;
 }
 bool PlaylistModel::playFrom(int row, int direction) {
     for (; row >= 0 && row < count(); row += direction) {
         // Skip missing entries without opening a failed engine session for each.
-        // 网络条目（播放列表里的 B 站分集/直链）没有文件可 stat，交给引擎去判断；
-        // 只对本地路径做存在性检查。
-        const auto& path = entries_[row].path;
-        if (isNetworkPath(path) || QFileInfo(path).isFile()) return play(row);
+        if (!entries_[row].isNetwork() && QFileInfo(entries_[row].path).isFile()) return play(row);
     }
     return false;
 }
 bool PlaylistModel::next() { const int at = currentIndex(); return playFrom(at < 0 ? 0 : at + 1, 1); }
 bool PlaylistModel::previous() { const int at = currentIndex(); return playFrom(at < 0 ? count() - 1 : at - 1, -1); }
-bool PlaylistModel::advanceAfterEnd() { return autoAdvance_ && currentIndex() >= 0 && next(); }
+bool PlaylistModel::advanceAfterEnd() {
+    const int row = currentIndex();
+    return autoAdvance_ && row >= 0 && !entries_[row].isNetwork() && playFrom(row + 1, 1);
+}
 bool PlaylistModel::move(int from, int to) {
     if (from < 0 || to < 0 || from >= count() || to >= count() || from == to) return false;
     beginMoveRows({}, from, from, {}, to > from ? to + 1 : to);
@@ -472,15 +492,18 @@ bool PlaylistModel::save() {
     if (unreadable_) return false;   // status_ already tells the user the file was not loaded
     QJsonArray array;
     for (const auto& entry : entries_) {
-        QJsonObject o{{"path", entry.path}, {"size", double(entry.size)}, {"modified", double(entry.modified)}};
-        // Site pages carry a title that exists only in the page (a Bilibili part name),
-        // so it has to be persisted: it cannot be recovered from the URL on reload.
-        // Local files keep deriving their name from the path as before.
-        if (isNetworkPath(entry.path) && !entry.name.isEmpty()) o.insert("name", entry.name);
-        array.append(o);
+        if (entry.isNetwork()) {
+            array.append(QJsonObject{{"protectedAddress", QString::fromStdString(entry.protectedAddress)}});
+        } else {
+            array.append(QJsonObject{{"path", entry.path}, {"size", double(entry.size)}, {"modified", double(entry.modified)}});
+        }
+    }
+    const auto bytes = QJsonDocument(QJsonObject{{"version", 1}, {"sort", sort_}, {"autoAdvance", autoAdvance_}, {"entries", array}}).toJson(QJsonDocument::Compact);
+    if (bytes.size() > maxStorageSize) {
+        emit error(tr("播放列表保存失败：%1").arg(QStringLiteral("%1 > %2 bytes").arg(bytes.size()).arg(maxStorageSize)));
+        return false;
     }
     QSaveFile file(storage_);
-    const auto bytes = QJsonDocument(QJsonObject{{"version", 1}, {"sort", sort_}, {"autoAdvance", autoAdvance_}, {"entries", array}}).toJson(QJsonDocument::Compact);
     if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() || !file.commit()) {
         emit error(tr("播放列表保存失败：%1").arg(file.errorString())); return false;
     }
@@ -490,7 +513,7 @@ void PlaylistModel::load() {
     if (storage_.isEmpty()) return;
     QFile file(storage_);
     if (!file.exists()) return;
-    if (!file.open(QIODevice::ReadOnly) || file.size() > 16 * 1024 * 1024) {
+    if (!file.open(QIODevice::ReadOnly) || file.size() > maxStorageSize) {
         unreadable_ = true; status_ = tr("播放列表文件无法读取，已使用空列表"); return;
     }
     QJsonParseError error;
@@ -502,27 +525,23 @@ void PlaylistModel::load() {
     sort_ = std::clamp(object.value("sort").toInt(), int(Manual), int(SmallestFirst));
     autoAdvance_ = object.value("autoAdvance").toBool(true);
     for (const auto& value : object.value("entries").toArray()) {
-        const auto entry = value.toObject(); const auto path = entry.value("path").toString();
-        if (path.isEmpty()) continue;
-        // A saved network address (a multi-part Bilibili video keeps one per part) is
-        // not an absolute filesystem path and has no file suffix, so the file checks
-        // below would drop it every time the list is reloaded.
-        const bool network = isNetworkPath(path);
-        if (!network && (!QDir::isAbsolutePath(path) || !supported(path))) continue;
-        const auto normalized = normalizedPath(path), key = keyOf(normalized);
-        if (keys_.contains(key)) continue;
-        keys_.insert(key);
-        QString name;
-        if (network) {
-            // A saved name wins: it is the site's own title, which the URL cannot give.
-            name = entry.value("name").toString().trimmed();
-            if (name.isEmpty()) name = fallbackSiteName(normalized);
+        const auto stored = value.toObject();
+        Entry entry;
+        if (stored.contains("protectedAddress")) {
+            const auto network = ProtectedNetworkAddress::restore(stored.value("protectedAddress").toString().toStdString());
+            if (!network) continue;
+            entry = networkEntry(*network);
         } else {
-            name = QFileInfo(normalized).fileName();
+            const auto path = stored.value("path").toString();
+            if (path.isEmpty() || !QDir::isAbsolutePath(path) || isNetworkPath(path) || !supported(path)) continue;
+            const auto normalized = normalizedPath(path);
+            entry = {normalized, QFileInfo(normalized).fileName(), keyOf(normalized),
+                     std::max(qint64(0), stored.value("size").toInteger()),
+                     stored.value("modified").toInteger(), {}};
         }
-        entries_.push_back({normalized, name, key,
-                           std::max(qint64(0), entry.value("size").toInteger()),
-                           entry.value("modified").toInteger()});
+        if (keys_.contains(entry.key)) continue;
+        keys_.insert(entry.key);
+        entries_.push_back(std::move(entry));
         if (count() >= maxEntries) break;
     }
 }

@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.24)
 
-project(veyra VERSION 2.2.1 LANGUAGES C CXX)
+project(veyra VERSION 2.2.2 LANGUAGES C CXX)
 
 # The Windows runtime needs the resource compiler; Linux does not have one.
 if(WIN32)
@@ -30,9 +30,9 @@ if(NOT WIN32)
 endif()
 add_subdirectory(src/virtualcam)
 
-# Decode the localized compiler output using the current console code page.
-# CMake needs UTF-8 internally to write rules.ninja; the generator then emits
-# the matching native prefix so Ninja records header dependencies.
+# Ninja matches the localized /showIncludes prefix against the compiler's
+# piped output. Keep the bytes as emitted, which may differ from the console
+# code page.
 if(MSVC AND CMAKE_GENERATOR MATCHES "Ninja")
   set(VEYRA_INCLUDE_PROBE "${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/veyra-include-probe")
   file(WRITE "${VEYRA_INCLUDE_PROBE}.h" "// Dependency parser probe\n")
@@ -112,8 +112,10 @@ add_library(veyra_base STATIC
   src/base/PrivateFrameTrace.cpp
   src/base/NgxResult.cpp
   src/base/FileIdentity.cpp
+  src/base/LauncherInstance.cpp
   src/base/InstanceWindow.cpp
   src/base/RuntimePaths.cpp
+  src/base/NetworkHistory.cpp
   src/base/ThunkHook.cpp
   # .cube parsing, the runtime LUT store and named colour looks: low level, no
   # D3D12, shared by the ingest pipeline and the settings/import paths.
@@ -147,6 +149,27 @@ add_executable(veyra_screen_text_tests tests/unit/ScreenTextTests.cpp src/engine
 target_compile_features(veyra_screen_text_tests PRIVATE cxx_std_20)
 target_link_libraries(veyra_screen_text_tests PRIVATE veyra_base)
 
+# 性能诊断 analysis (docs/PERF_DIAGNOSTICS.md): standard C++ only, shipped as
+# veyra_frame_analyzer.exe next to the player, which runs it as a child process.
+add_library(veyra_frame_analysis STATIC
+  src/diagnostics/FrameAnalysis.cpp
+  src/diagnostics/FrameReport.cpp
+  src/diagnostics/FrameAnalysisInternal.h
+  src/diagnostics/MiniJson.h
+  include/veyra/diagnostics/FrameAnalysis.h)
+target_compile_features(veyra_frame_analysis PUBLIC cxx_std_20)
+target_compile_options(veyra_frame_analysis PRIVATE /utf-8)
+target_compile_definitions(veyra_frame_analysis PRIVATE UNICODE _UNICODE NOMINMAX)
+target_include_directories(veyra_frame_analysis PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+add_executable(veyra_frame_analyzer apps/frame-analyzer/main.cpp)
+target_compile_options(veyra_frame_analyzer PRIVATE /utf-8)
+target_compile_definitions(veyra_frame_analyzer PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
+target_link_libraries(veyra_frame_analyzer PRIVATE veyra_frame_analysis)
+add_executable(veyra_frame_analysis_tests tests/unit/FrameAnalysisTests.cpp)
+target_compile_options(veyra_frame_analysis_tests PRIVATE /utf-8)
+target_compile_definitions(veyra_frame_analysis_tests PRIVATE UNICODE _UNICODE NOMINMAX)
+target_link_libraries(veyra_frame_analysis_tests PRIVATE veyra_frame_analysis)
+
 # When each on-screen line's translation is shown (src/ui/CaptionPresenter.h, no Qt).
 add_executable(veyra_caption_presenter_tests tests/unit/CaptionPresenterTests.cpp)
 target_compile_features(veyra_caption_presenter_tests PRIVATE cxx_std_20)
@@ -170,6 +193,7 @@ add_library(veyra_gfx STATIC
   src/gfx/RifeDmlBackend.cpp
   src/gfx/AmfVideoSrBackend.cpp
   src/gfx/FsrSrBackend.cpp
+  src/gfx/XessSrBackend.cpp
 )
 veyra_apply_warnings(veyra_gfx)
 target_compile_features(veyra_gfx PUBLIC cxx_std_20)
@@ -207,10 +231,11 @@ else()
   message(STATUS "ONNX Runtime DirectML headers not found at ${VEYRA_ORT_DML_ROOT}; RIFE is unavailable in this build")
 endif()
 if(EXISTS "${VEYRA_FIDELITYFX2_ROOT}/framegeneration/include/dx12/ffx_api_framegeneration_dx12.h")
-  target_include_directories(veyra_gfx PRIVATE
+  set(VEYRA_FIDELITYFX2_INCLUDE_DIRS
     "${VEYRA_FIDELITYFX2_ROOT}/api/include"
     "${VEYRA_FIDELITYFX2_ROOT}/framegeneration/include"
     "${VEYRA_FIDELITYFX2_ROOT}/upscalers/include")
+  target_include_directories(veyra_gfx PRIVATE ${VEYRA_FIDELITYFX2_INCLUDE_DIRS})
   target_compile_definitions(veyra_gfx PRIVATE VEYRA_HAS_FSR=1)
 endif()
 if(VEYRA_ENABLE_D3D12_DEBUG)
@@ -693,7 +718,7 @@ endif()
 # EnhanceGraph (the real GPU chain) needs the NGX + NVOF backends; wire it
 # into veyra_pipeline only when both exist so bare contract builds still work.
 if(TARGET veyra_ngx AND TARGET veyra_nvof AND VEYRA_FFMPEG_ROOT)
-  target_sources(veyra_pipeline PRIVATE src/pipeline/EnhanceGraph.cpp src/pipeline/NisScaler.cpp src/pipeline/HudLock.cpp src/pipeline/HudProtect.cpp src/pipeline/NrTemporalPass.cpp src/pipeline/NrHoldPass.cpp src/pipeline/NrReusePass.cpp src/core/SceneCadenceAnalyzer.cpp)
+  target_sources(veyra_pipeline PRIVATE src/pipeline/EnhanceGraph.cpp src/pipeline/NisScaler.cpp src/pipeline/HudLock.cpp src/pipeline/SubtitleHold.cpp src/pipeline/HudProtect.cpp src/pipeline/NrTemporalPass.cpp src/pipeline/NrHoldPass.cpp src/pipeline/NrReusePass.cpp src/core/SceneCadenceAnalyzer.cpp)
   target_include_directories(veyra_pipeline PRIVATE ${FFMPEG_INCLUDE_DIRS})
   target_link_libraries(veyra_pipeline PRIVATE veyra_ngx veyra_nvof ${FFMPEG_LIBRARIES})
   add_dependencies(veyra_pipeline
@@ -1057,11 +1082,15 @@ include_directories(${FFMPEG_INCLUDE_DIRS})
     target_compile_features(veyra_fsr_probe PRIVATE cxx_std_20)
     target_compile_options(veyra_fsr_probe PRIVATE /utf-8 /WX-)
     target_compile_definitions(veyra_fsr_probe PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
+    target_include_directories(veyra_fsr_probe PRIVATE ${VEYRA_FIDELITYFX2_INCLUDE_DIRS})
+    target_compile_definitions(veyra_fsr_probe PRIVATE VEYRA_FFX_LOADER=L"${VEYRA_FIDELITYFX2_ROOT}/signedbin/amd_fidelityfx_loader_dx12.dll")
     target_link_libraries(veyra_fsr_probe PRIVATE d3d12 dxgi dxguid)
     add_executable(veyra_fsr_upscale_probe tools/fsr_upscale_probe/main.cpp)
     target_compile_features(veyra_fsr_upscale_probe PRIVATE cxx_std_20)
     target_compile_options(veyra_fsr_upscale_probe PRIVATE /utf-8 /WX-)
     target_compile_definitions(veyra_fsr_upscale_probe PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
+    target_include_directories(veyra_fsr_upscale_probe PRIVATE ${VEYRA_FIDELITYFX2_INCLUDE_DIRS})
+    target_compile_definitions(veyra_fsr_upscale_probe PRIVATE VEYRA_FFX_LOADER=L"${VEYRA_FIDELITYFX2_ROOT}/signedbin/amd_fidelityfx_loader_dx12.dll")
     target_link_libraries(veyra_fsr_upscale_probe PRIVATE d3d12 dxgi dxguid)
   endif()
   add_executable(veyra_capture_color_tests tests/unit/CaptureColorContractTests.cpp)
@@ -1439,6 +1468,13 @@ if(VEYRA_BUILD_QML_UI AND Qt6_FOUND)
   target_compile_options(veyra_update_checker PRIVATE /utf-8)
   target_include_directories(veyra_update_checker PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
   target_link_libraries(veyra_update_checker PUBLIC Qt6::Core Qt6::Gui Qt6::Network veyra_portable_manifest)
+  # Signature verification of a downloaded portable ZIP. OpenSSL is optional at the
+  # CMake level (VEYRA_ENABLE_SIGNED_UPDATE); PortableUpdate.cpp includes <openssl/evp.h>
+  # unconditionally, so the include dirs and the library have to follow the same switch.
+  if(VEYRA_ENABLE_SIGNED_UPDATE)
+    target_include_directories(veyra_update_checker PRIVATE ${OPENSSL_INCLUDE_DIR})
+    target_link_libraries(veyra_update_checker PRIVATE OpenSSL::Crypto)
+  endif()
   add_library(veyra_qml_bridge STATIC src/ui/QmlExportQueueModel.cpp include/veyra/ui/QmlExportQueueModel.h src/ui/QmlPlayerBridge.cpp src/ui/ThumbnailProvider.cpp
     src/ui/PlaylistModel.cpp include/veyra/ui/PlaylistModel.h
     src/ui/LiveTranslation.cpp src/ui/LiveTranslation.h
@@ -1486,6 +1522,12 @@ if(VEYRA_BUILD_QML_UI AND Qt6_FOUND)
     # Custom (Chrome bridge): local HTTP endpoint the browser extension posts to.
     src/ui/bridge/PlaybackServer.cpp
     include/veyra/ui/PlaybackServer.h
+    # 2.2.2 in-app frame diagnostics: session, system snapshot and sampler.
+    src/ui/bridge/Diagnostics.cpp
+    src/ui/PerfDiagnostics.cpp
+    include/veyra/ui/PerfDiagnostics.h
+    src/ui/PerfDiagnosticsSystem.cpp
+    src/ui/PerfDiagnosticsSystem.h
     src/ui/QmlPlayerBridge_p.h)
   set_target_properties(veyra_qml_bridge PROPERTIES AUTOMOC ON)
   # Interface language (UiLanguage.h): its own small library so the streaming models,
@@ -1504,8 +1546,10 @@ if(VEYRA_BUILD_QML_UI AND Qt6_FOUND)
   target_compile_options(veyra_ui_i18n_tests PRIVATE /utf-8)
   target_link_libraries(veyra_ui_i18n_tests PRIVATE veyra_ui_i18n)
   qt_add_resources(veyra_ui_i18n_tests "veyra_i18n_tests" PREFIX "/i18n" BASE "${CMAKE_CURRENT_SOURCE_DIR}/i18n" FILES i18n/catalog.json)
+  if(VEYRA_ENABLE_MOONLIGHT OR VEYRA_ENABLE_REMOTEPLAY OR VEYRA_ENABLE_XBOX)
+    target_sources(veyra_qml_bridge PRIVATE src/ui/StreamInputCapture.cpp include/veyra/ui/StreamInputCapture.h)
+  endif()
   if(VEYRA_ENABLE_MOONLIGHT)
-    target_sources(veyra_qml_bridge PRIVATE src/ui/MoonlightInputCapture.cpp include/veyra/ui/MoonlightInputCapture.h)
     # The PC streaming model (hosts, pairing, apps, settings) is its own small library so it can be
     # tested against the mock host without the whole player.
     add_library(veyra_moonlight_model STATIC src/ui/MoonlightModel.cpp include/veyra/ui/MoonlightModel.h)
@@ -1543,7 +1587,7 @@ if(VEYRA_BUILD_QML_UI AND Qt6_FOUND)
   target_compile_features(veyra_playlist_tests PRIVATE cxx_std_20)
   target_compile_options(veyra_playlist_tests PRIVATE /utf-8)
   target_include_directories(veyra_playlist_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
-  target_link_libraries(veyra_playlist_tests PRIVATE Qt6::Core)
+  target_link_libraries(veyra_playlist_tests PRIVATE Qt6::Core veyra_base)
   find_package(Qt6 COMPONENTS Test)
   if(TARGET Qt6::Test)
     add_executable(veyra_live_translation_tests tests/integration/LiveTranslationTests.cpp)
@@ -1555,6 +1599,17 @@ if(VEYRA_BUILD_QML_UI AND Qt6_FOUND)
     target_compile_options(veyra_audio_volume_bridge_tests PRIVATE /utf-8)
     target_link_options(veyra_audio_volume_bridge_tests PRIVATE /STACK:8388608)
     target_link_libraries(veyra_audio_volume_bridge_tests PRIVATE veyra_qml_bridge Qt6::Test)
+    add_executable(veyra_capture_query_bridge_tests tests/integration/CaptureQueryBridgeTests.cpp)
+    target_compile_features(veyra_capture_query_bridge_tests PRIVATE cxx_std_20)
+    target_compile_options(veyra_capture_query_bridge_tests PRIVATE /utf-8)
+    target_link_options(veyra_capture_query_bridge_tests PRIVATE /STACK:8388608)
+    target_include_directories(veyra_capture_query_bridge_tests PRIVATE ${FFMPEG_INCLUDE_DIRS} apps/veyra/ui)
+    target_link_libraries(veyra_capture_query_bridge_tests PRIVATE veyra_qml_bridge)
+    add_executable(veyra_record_multipass_pref_tests tests/integration/RecordMultipassPreferenceTests.cpp)
+    target_compile_features(veyra_record_multipass_pref_tests PRIVATE cxx_std_20)
+    target_compile_options(veyra_record_multipass_pref_tests PRIVATE /utf-8)
+    target_link_options(veyra_record_multipass_pref_tests PRIVATE /STACK:8388608)
+    target_link_libraries(veyra_record_multipass_pref_tests PRIVATE veyra_qml_bridge Qt6::Test)
     add_executable(veyra_qml_rife_availability_tests tests/integration/QmlRifeAvailabilityTests.cpp)
     target_compile_features(veyra_qml_rife_availability_tests PRIVATE cxx_std_20)
     target_compile_options(veyra_qml_rife_availability_tests PRIVATE /utf-8)
@@ -1838,7 +1893,7 @@ add_executable(veyra_sr_reconstruction_tests tests/integration/SrReconstructionT
   target_link_libraries(veyra_repair_fg_tests PRIVATE veyra_pipeline veyra_sinks veyra_nvof)
 
   # Headless quality-core runner (Playbook R3.3): the phase5 gate's quality
-  add_library(veyra_engine STATIC src/engine/EngineController.cpp src/engine/EngineWatchdog.cpp src/engine/PreviewGpuSession.cpp src/engine/CaptureGraphPreparation.cpp src/engine/EngineControllerImage.cpp src/engine/PosterFrame.cpp src/engine/EffectChain.cpp src/engine/PresetLibrary.cpp src/ui/PlayerUiFacade.cpp src/engine/TiledImageProcessor.cpp src/engine/PresetStore.cpp src/engine/VideoPresenter.cpp src/engine/DisplayStateService.cpp src/engine/VideoExportJob.cpp src/engine/ExportStreams.cpp src/engine/ExportQueue.cpp src/engine/ExportJobManager.cpp src/engine/Subtitles.cpp src/engine/FgCompatibilityProbe.cpp src/engine/LiveRecorder.cpp src/engine/ReplayBuffer.cpp src/engine/MicrophoneCapture.cpp)
+  add_library(veyra_engine STATIC src/engine/EngineController.cpp src/engine/EngineWatchdog.cpp src/engine/CaptureDriverWorker.cpp src/engine/PreviewGpuSession.cpp src/engine/CaptureGraphPreparation.cpp src/engine/EngineControllerImage.cpp src/engine/PosterFrame.cpp src/engine/EffectChain.cpp src/engine/PresetLibrary.cpp src/ui/PlayerUiFacade.cpp src/engine/TiledImageProcessor.cpp src/engine/PresetStore.cpp src/engine/VideoPresenter.cpp src/engine/DisplayStateService.cpp src/engine/VideoExportJob.cpp src/engine/ExportStreams.cpp src/engine/ExportQueue.cpp src/engine/ExportJobManager.cpp src/engine/Subtitles.cpp src/engine/FgCompatibilityProbe.cpp src/engine/LiveRecorder.cpp src/engine/LiveScreenshot.cpp src/engine/ReplayBuffer.cpp src/engine/MicrophoneCapture.cpp)
   target_sources(veyra_pipeline PRIVATE src/guidance/AmdOpticalFlow.cpp
     src/guidance/GpuDisOpticalFlow.cpp third_party/gpu-dis/src/gpu/native_strict_dis_provider.cpp)
   target_include_directories(veyra_pipeline PRIVATE third_party/gpu-dis/src/gpu)
@@ -1864,6 +1919,7 @@ add_executable(veyra_sr_reconstruction_tests tests/integration/SrReconstructionT
   target_compile_options(veyra_engine PRIVATE /utf-8)
   target_compile_definitions(veyra_engine PUBLIC VEYRA_PROJECT_ROOT="${CMAKE_CURRENT_SOURCE_DIR}" VEYRA_SHADER_DIR="${CMAKE_BINARY_DIR}/shaders")
   target_link_libraries(veyra_engine PUBLIC veyra_pipeline veyra_sources veyra_sinks veyra_ngx veyra_nvof)
+  target_sources(veyra_engine PRIVATE src/engine/ConsoleAimReadback.cpp)
   add_executable(veyra_vfg_export_probe tests/integration/VfgExportProbe.cpp)
   target_compile_features(veyra_vfg_export_probe PRIVATE cxx_std_20)
   target_compile_options(veyra_vfg_export_probe PRIVATE /utf-8)
