@@ -244,16 +244,23 @@ int DanmakuEngine::draw(HDC hdc, int width, int height, double seconds,
     const double scale = view.scale > 0 ? view.scale : 1.0;
     const double speedFactor = view.speedFactor > 0 ? view.speedFactor : 1.0;
     const double duration = kScrollSeconds / speedFactor;
-    // Custom: 字号跟窗口高度走，不再用固定 24px。
-    // 弹幕窗口就是视频窗口的客户区，4K 全屏时有 2000px 高，24px 的字在那种尺寸下
-    // 小得几乎看不清；而在 720p 小窗里 24px 又已经够大。按「1080p 下 24px」定标，
-    // 用窗口高度做同比缩放，这样任何窗口尺寸下的观感都一致。
-    // Font size follows the window height instead of a fixed 24 px. The danmaku window
-    // is the video client area, so at 4K fullscreen (2000+ px) 24 px is unreadably
-    // small while in a 720p window it is already large. Calibrated at "24 px on a
-    // 1080-tall window" and scaled by height, so the perceived size is consistent.
-    const double heightScale = height > 0 ? double(height) / 1080.0 : 1.0;
-    const double effectiveScale = scale * std::clamp(heightScale, 0.8, 3.0);
+    // Custom: 字号按「实际画面的高度」定标，和字幕用同一个基准。
+    //
+    // 之前按窗口高度算，那在窗口=画面时等价，但一旦画面被 letterbox 或缩放居中
+    // （窗口比画面大、或画面被缩小显示），弹幕字号就和画面对不上了。现在以
+    // 「1080 高的画面上 24px」定标：先算画面高度对应的字号，再乘「画面在窗口里
+    // 实际占的像素比」，这样不管窗口多大、画面怎么缩放，弹幕和画面始终同一比例。
+    //
+    // Font size is calibrated against the real picture height, the same basis the
+    // subtitle overlay uses. Scaling by the window height alone behaved identically
+    // only while the picture filled it; with letterboxing or a scaled-down picture the
+    // danmaku no longer tracked the content. Calibrated at "24 px on a 1080-tall
+    // picture", then multiplied by how many window pixels the picture actually spans.
+    const double pictureHeight = view.videoHeight > 0 ? double(view.videoHeight) : double(height);
+    const double pictureScale = std::clamp(pictureHeight / 1080.0, 0.8, 3.0);
+    // How much of the window one picture pixel occupies; 1.0 when the picture fills it.
+    const double windowPerPicture = pictureHeight > 0 ? double(height) / pictureHeight : 1.0;
+    const double effectiveScale = scale * pictureScale * std::clamp(windowPerPicture, 0.2, 4.0);
     const int fontSize = std::clamp(int(std::lround(kFontPixels * effectiveScale)), 10, 200);
     // A size change invalidates every cached bitmap, so it is detected here rather
     // than letting the renderer draw text at the wrong scale.

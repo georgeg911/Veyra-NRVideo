@@ -178,6 +178,18 @@ void updateSubtitleOverlay(HWND h,const std::vector<SubtitleLine>& lines,const S
             if(line.alignOverride>=1&&line.alignOverride<=9)entry.style.alignment=line.alignOverride;
             if(entry.style.alignment<1||entry.style.alignment>9)entry.style.alignment=2;
             const double logicalSize=std::max(8.0,(line.style.size>0?line.style.size:24.0)*line.scaleOverride.value_or(view.scale));
+            // Custom: 字号跟画面高度走，不再只按 DPI。
+            // 以前只做 dip()（DPI 换算），换显示器但 Windows 缩放不变时字号一字不变，
+            // 结果是 4K 桌面上合适的字号到了 5.7K 桌面明显偏小。现在以「1080 高的画面
+            // 上 24px」定标，按实际画面高度同比放大，和弹幕用同一个基准。
+            //
+            // Font size follows the picture height rather than DPI alone. dip() only
+            // tracks the Windows scaling factor, so raising the desktop resolution
+            // without touching scaling left the text unchanged - correct on a 4K panel,
+            // visibly small on 5.7K. Calibrated at "24 px on a 1080-tall picture" and
+            // scaled by the real picture height, matching the danmaku overlay.
+            const double pictureHeight = view.videoHeight > 0 ? view.videoHeight : double(height);
+            const double pictureScale = std::clamp(pictureHeight / 1080.0, 0.8, 3.0);
             const std::wstring family=!view.fontOverride.empty()?view.fontOverride:(line.style.font.empty()?L"Microsoft YaHei UI":line.style.font);
             FontFamily requested(family.c_str());
             FontFamily* use=requested.IsAvailable()?&requested:&fallbackFamily;
@@ -198,7 +210,7 @@ void updateSubtitleOverlay(HWND h,const std::vector<SubtitleLine>& lines,const S
             auto text=line.text;
             const bool positioned=line.posX>=0&&line.posY>=0;
             const float availableWidth=entry.liveGroup?liveArea.Width:positioned?layoutWidth:std::max(1.0f,layoutWidth-float(dip(h,std::max(0.0,line.style.marginL)+std::max(0.0,line.style.marginR))));
-            float fontPixels=float(dip(h,logicalSize));
+            float fontPixels=float(dip(h,logicalSize*pictureScale));
             // Measure the complete cue without a height cap. A two-screen
             // rectangle can silently omit the end of a long cue before fitting.
             auto measure=[&](float size){Font font(use,size,toFontStyle(line.style.bold,line.style.italic),UnitPixel);RectF bounds;
