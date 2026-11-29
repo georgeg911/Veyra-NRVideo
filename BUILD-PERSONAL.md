@@ -54,7 +54,8 @@ call "<VS>\VC\Auxiliary\Build\vcvars64.bat"
 cmake -S <src> -B <build> -G Ninja ^
   -DCMAKE_BUILD_TYPE=Release ^
   -DCMAKE_PREFIX_PATH="D:\Program Files\Qt\6.8.3\msvc2022_64" ^
-  -DVEYRA_FFMPEG_ROOT=<ffmpeg shared root> ^
+  # 本机实际路径；换机器时改成自己的 FFmpeg 共享库根目录
+  -DVEYRA_FFMPEG_ROOT=D:\Program\Veyra\deps\ffmpeg\ffmpeg-n9.0.1-11-ge47273f4d9-win64-lgpl-shared-9.0 ^
   -DVEYRA_LIBDOVI_ROOT=<src>/deps/libdovi ^
   -DVEYRA_ENABLE_LIBDOVI=ON ^
   -DVEYRA_BUILD_QML_UI=ON ^
@@ -247,7 +248,7 @@ as a pass.
 The player is deployed as a portable directory:
 
 ```
-Veyra-2.2.1-NVIDIA-win64-portable/
+Veyra-2.2.2-NVIDIA-win64-portable/
   veyra_qml_ui.exe            <- the customization
   veyra_qml_ui.exe.custom     <- byte-identical copy, used by the launcher
   veyra_qml_ui.exe.orig       <- author's original binary, never modified
