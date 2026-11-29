@@ -395,6 +395,21 @@ done < /tmp/sh.txt
 前三层只看得到「构建系统里登记了什么」，看不到「某个用户功能被上游悄悄删掉了」。
 定制功能的删除通常是零信号的：编译过、启动正常、日志干净。
 
+**最可靠的做法是和上一个基线 tag 对比。** 当前基线是 `custom-2.2.2`；合并新版本后：
+
+```bash
+# 定制新增的文件一个个都还在吗
+git diff --diff-filter=A --name-only custom-2.2.2 HEAD -- 'include/*' 'src/*' 'qml/*' 'apps/*'
+# 期望：输出为空，或每一项都能解释成「被上游重组进了别的文件」
+
+# 定制符号还在吗
+for sym in BilibiliResolver BilibiliExtras audioMirror DanmakuOverlay \
+           DoviCm4 DoviEnhancedCurve fgAutoMultiplier iptvHlgCompatibility subtitlePreset; do
+  n=$(git grep -l "$sym" HEAD -- include/ src/ qml/ 2>/dev/null | wc -l)
+  [ "$n" -eq 0 ] && echo "⚠ 定制符号丢失: $sym"
+done
+```
+
 逐条检查 [CUSTOM-FEATURES.md](CUSTOM-FEATURES.md) 的「载体」列，**后端符号和 QML 入口
 都要在**：
 
