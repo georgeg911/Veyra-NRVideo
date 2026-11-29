@@ -413,6 +413,8 @@ void QmlPlayerBridge::openPath(const QString& path, bool startupFullscreen) {
         options.damagedFilePolicy=policy==QLatin1String("always")?2u
                                 :policy==QLatin1String("auto")?1u:0u;
     }
+    // Custom (issue #350): "HLG auto-detect", read at open like the options above.
+    options.iptvHlgCompatibility = impl_->prefBool("iptvHlgCompatibility", false);
     impl_->engine.open(impl_->videoWindow, wide, options);
     bindOpeningSession(startupFullscreen);
     impl_->openingSessionId = impl_->engine.snapshot().sessionId;

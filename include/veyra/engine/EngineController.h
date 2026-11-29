@@ -1,4 +1,5 @@
 #pragma once
+#include "veyra/pipeline/FramePacket.h"
 #include "veyra/engine/PresentTearingDetector.h"
 #include <windows.h>
 #include <atomic>
@@ -66,6 +67,9 @@ struct PlayerOptions { bool nr=false,sr=false,fg=false,realtime=true; uint32_t f
     // Separate audio address for a DASH source (Bilibili): the video container has
     // no audio track, so the audio pipeline opens this instead.
     std::wstring audioPath;
+    // Custom (issue #350): "HLG auto-detect". Off by default; on means a BT.2020 NCL
+    // stream above 8 bits with no declared transfer is read as HLG.
+    bool iptvHlgCompatibility = false;
     EnhancementSettings snapshot()const{auto s=settings;s.nr=nr;s.sr=sr;s.multiplier=fg?fgMultiplier:1;s.nrPolicy=realtime?(settings.nrPolicy==pipeline::NrSizePolicy::Native?pipeline::NrSizePolicy::Realtime:settings.nrPolicy):pipeline::NrSizePolicy::Native;return s;}
     static PlayerOptions from(EnhancementSettings s,std::optional<ChainRuntimeOrder> order=std::nullopt,const PlayerOptions* keep=nullptr){
         PlayerOptions o;o.nr=s.nr;o.sr=s.sr;o.fg=s.multiplier>1;o.fgMultiplier=std::max(2u,s.multiplier);o.realtime=s.nrPolicy!=pipeline::NrSizePolicy::Native;o.settings=s;o.nodeOrder=order;
@@ -78,7 +82,7 @@ struct PlayerOptions { bool nr=false,sr=false,fg=false,realtime=true; uint32_t f
         // here is silently reset to its default the next time settings rebuild (a quality
         // change, an enhancement toggle...). That is how damagedFilePolicy got lost: the
         // setting said "always" while the open saw policy=0 and never went lenient.
-        if(keep){o.audioPath=keep->audioPath;o.network.requestHeaders=keep->network.requestHeaders;o.network.userAgent=keep->network.userAgent;o.network.audioFallbacks=keep->network.audioFallbacks;o.damagedFilePolicy=keep->damagedFilePolicy;}
+        if(keep){o.audioPath=keep->audioPath;o.network.requestHeaders=keep->network.requestHeaders;o.network.userAgent=keep->network.userAgent;o.iptvHlgCompatibility=keep->iptvHlgCompatibility;o.network.audioFallbacks=keep->network.audioFallbacks;o.damagedFilePolicy=keep->damagedFilePolicy;}
         return o;}
 };
 enum class TransportState { Empty, Opening, Playing, Paused, Ended, Stopping, Failed };
@@ -153,6 +157,13 @@ struct PlayerSnapshot {
     // ratio (0 = use coded size). Known at open time, before the first frame.
     uint32_t sourceWidth=0,sourceHeight=0;
     bool sourceHdr=false;
+    // Custom (issue #350): where the source's transfer came from (vui / fallback /
+    // iptv-hlg / manual), so the colour panel can say why a stream reads as SDR.
+    pipeline::ColorSource sourceColorSource=pipeline::ColorSource::Unknown;
+    // Custom: the source looks like an undeclared IPTV HLG feed (switch off). The
+    // bridge turns a change into a one-off hint; nothing is inferred from it.
+    bool sourceLooksLikeUndeclaredHlg=false;
+    uint64_t sourceLooksLikeUndeclaredHlgSession=0;
     // The source's own HDR numbers, straight from the container. They survive the
     // hardware-decode path, where there is no CPU luma to measure a histogram from.
     unsigned sourceMasteringPeakNits=0;
