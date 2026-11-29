@@ -298,10 +298,23 @@ void updateSubtitleOverlay(HWND h,const std::vector<SubtitleLine>& lines,const S
                 // visually overpowers the Chinese line.
                 Line zh;layOne(primaryText,1.08,zh);
                 Line en;layOne(secondaryText,0.78,en);
+                // Custom: 把上面算好的 liveGroup 带给每个排版块。
+                // 以前只在 entry 上设了 liveGroup，而这里新建的 Line 是默认构造
+                // （liveGroup=false），条目一进 laid 就丢了标记 —— 于是 liveHeight
+                // 统计恒为 0、liveX/liveY 完全不起作用：直播字幕的自定义定位一直是
+                // 死功能。2026-11-29 由 SubtitleOverlayTests 的
+                // "both custom coordinates reach the selected screen corner" 暴露。
+                // Carry the computed liveGroup onto each laid-out block. The Line objects
+                // here are default-constructed (liveGroup=false), so the flag was dropped
+                // the moment the entry entered `laid`: liveHeight stayed 0 and liveX/liveY
+                // had no effect at all. Surfaced by the overlay test on 2026-11-29.
+                zh.liveGroup=entry.liveGroup;
+                en.liveGroup=entry.liveGroup;
                 laid.push_back(std::move(zh));
                 laid.push_back(std::move(en));
             }else{
                 Line only;layOne(primaryText,1.0,only);
+                only.liveGroup=entry.liveGroup;   // 同上：别丢自定义定位标记
                 laid.push_back(std::move(only));
             }
         }
