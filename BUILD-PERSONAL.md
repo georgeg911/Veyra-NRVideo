@@ -99,6 +99,38 @@ Redirect to a file instead, then read it:
 cmake --build <build> -j 16 > build.log 2>&1
 ```
 
+### After merging an upstream release: zero-missing acceptance
+
+**Hard rule: a successful build and a clean startup do NOT mean the merge is done.
+Run the three-level comparison below first. Only a zero-missing result may be
+deployed.**
+
+Background (2026-11-29, merging 2.2.2): 21 declarations in `CMakeLists.txt` were
+silently overwritten by the merge - 12 shader definitions, 6 `add_dependencies`,
+1 `add_test`, the FidelityFX 2.4.0 fallback, and `LauncherInstance.cpp`. The project
+**compiled, started, and logged nothing wrong**, because
+`veyra_add_compute_shader` creates a target **without `ALL`**: it is only built when
+some `add_dependencies` pulls it in. Lose the definition and its dependency together
+and you get a closed loop - nothing builds it, nothing complains, and only a user who
+opens Smart SR, Subtitle Hold or the adaptive ultrawide path ever sees the failure.
+
+**Level 1 - declarations (mandatory).** Compare `CMakeLists.txt` against the upstream
+tag, per category; every category must report 0 missing: `add_executable`,
+`add_library`, `add_test`, `target_sources`, `veyra_add_compute_shader`,
+`veyra_add_compute_shader_variant`, `veyra_add_pixel_shader`,
+`veyra_add_graphics_shader`, `add_dependencies`. Compare **whole line text**: upstream
+splits `add_dependencies(veyra_pipeline ...)` across several blocks.
+
+**Level 2 - files (mandatory).** Diff `git ls-tree -r <tag> --name-only` against the
+working tree for `.cpp/.h/.hlsl/.hlsli`; the difference must be empty.
+
+**Level 3 - artifacts (mandatory).** After a full build, enumerate every shader output
+name the upstream tag declares and assert `build/shaders/<name>.dxil` exists for each.
+A MISSING here almost always means a Level 1 `add_dependencies` was dropped: the target
+exists but nothing asks for it.
+
+All three green before deploying. Any gap means fix first, build later.
+
 ### Rebuilding after a header change
 
 Changing a widely included header (`PlaylistModel.h`, `QmlPlayerBridge_p.h`,
@@ -266,6 +298,77 @@ SDK 就把对应的 `-DVEYRA_*_ROOT` 去掉。
 | `VEYRA_CUDA_DRIVER_INCLUDE_DIR=…` | **VFG 静默禁用**，不报错不警告，补帧选项永远灰的 |
 
 第三个最阴险。验证方法：配置后检查 `build.ninja` 里有 `VEYRA_HAVE_CUDA_DRIVER_HEADERS=1`。
+
+#### 合并上游版本后：零缺失的强制验收
+
+**死命令：每次合并上游新版本，编译和启动通过都不算完成。必须先做三层比对，
+确认没有任何声明、文件、产物缺失，才允许部署。**
+
+背景（2026-11-29 合并 2.2.2）：`CMakeLists.txt` 有 21 处声明在合并中被整段覆盖
+而不报错——12 个着色器定义、6 处 `add_dependencies`、1 个 `add_test`、
+FidelityFX 2.4.0 回退逻辑、`LauncherInstance.cpp`。项目**编译通过、启动正常、
+日志无异常**，因为 `veyra_add_compute_shader` 生成的 target 不带 `ALL`，
+只能靠 `add_dependencies` 挂进构建。定义和依赖同时丢失就形成闭环：没人构建，
+也没人报错，只有用户点开 Smart SR、字幕保持、自适应超宽时才失败。
+
+**第 1 层 · 声明级（必做）**
+
+逐类比对 `CMakeLists.txt` 与上游，每类缺失数必须为 **0**：
+
+```python
+import subprocess, re
+up  = subprocess.run(["git","show","<upstream-tag>:CMakeLists.txt"],
+                     capture_output=True, text=True, encoding="utf-8", errors="replace").stdout
+cur = open("CMakeLists.txt", encoding="utf-8", errors="replace").read()
+def L(t, pat): return set(l.strip() for l in t.split("\n") if re.search(pat, l))
+for name, pat in {
+  "add_executable":   r"add_executable\(",
+  "add_library":      r"add_library\(",
+  "add_test":         r"add_test\(",
+  "target_sources":   r"target_sources\(",
+  "shader_compute":   r"veyra_add_compute_shader\(",
+  "shader_variant":   r"veyra_add_compute_shader_variant\(",
+  "shader_pixel":     r"veyra_add_pixel_shader",
+  "shader_graphics":  r"veyra_add_graphics_shader",
+  "add_dependencies": r"add_dependencies\(",
+}.items():
+    missing = L(up, pat) - L(cur, pat)
+    print(f"{name:18s} {'OK' if not missing else 'FAIL 缺 '+str(len(missing))}")
+    for m in sorted(missing)[:5]: print("    -", m[:110])
+```
+
+注意 `add_dependencies(veyra_pipeline ...)` 在上游可能**分多个块出现**，
+比对时必须按整行文本比，不能只看第一个匹配。
+
+**第 2 层 · 文件级（必做）**
+
+```bash
+git ls-tree -r <upstream-tag> --name-only | grep -E "\.(cpp|h|hlsl|hlsli)$" | sort > /tmp/up.txt
+find . -path ./build -prune -o -type f \( -name "*.cpp" -o -name "*.h" \
+     -o -name "*.hlsl" -o -name "*.hlsli" \) -print | sed 's|^\./||' | sort > /tmp/my.txt
+comm -23 /tmp/up.txt /tmp/my.txt    # 必须为空
+```
+
+**第 3 层 · 产物级（必做）**
+
+全量构建后，枚举上游所有 `shader` 声明的输出名，逐个确认 `.dxil` 存在：
+
+```bash
+# 上游声明过的着色器输出名
+git show <upstream-tag>:CMakeLists.txt \
+  | grep -oE "veyra_add_(compute|pixel|graphics)_shader(_variant)?\([^)]*\)" \
+  | sed -E 's/.*[ ]([A-Za-z0-9_]+)( VEYRA_[A-Z0-9_]+)?\)$/\1/' | sort -u > /tmp/sh.txt
+
+# 逐个检查构建产物
+while read s; do
+  [ -f "build/shaders/$s.dxil" ] || echo "MISSING: $s.dxil"
+done < /tmp/sh.txt
+```
+
+**如果第 3 层出现 MISSING，几乎一定是第 1 层的 `add_dependencies` 漏了**
+——target 定义了但没人要求构建。
+
+**三层全绿才能进入部署。** 任何一层有缺失，先补再谈编译。
 
 ### 3. 构建
 
