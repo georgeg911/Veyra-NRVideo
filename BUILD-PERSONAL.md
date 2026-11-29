@@ -299,10 +299,26 @@ SDK 就把对应的 `-DVEYRA_*_ROOT` 去掉。
 
 第三个最阴险。验证方法：配置后检查 `build.ninja` 里有 `VEYRA_HAVE_CUDA_DRIVER_HEADERS=1`。
 
+#### 死命令：定制功能一条都不能少
+
+**用户要求合并/更新上游版本时，必须保证 [CUSTOM-FEATURES.md](CUSTOM-FEATURES.md) 里
+列出的每一条定制功能完整保留。上游若删除或改动了某条定制功能，先询问用户，
+不许自作主张跟随上游删掉。**
+
+这是硬约束，不是建议：
+
+1. **“上游删的”不是理由。** 合并的目标是保住定制功能，上游删了就要拦下来补回去。
+   2026-11-29 合并 2.2.2 时，上游 `e3894c21` 把「自动选择倍率」整套删了（只留一个
+   `reservedMultiplierFlag` 占位），我跟着丢了，还用“上游删的”当解释——这是错的。
+2. **功能丢失不一定会报错。** 那条提交的标题是「Restore detected HUD from source
+   pixels and customize live captions」，和倍率毫无关系。功能可以在一个毫不相关的
+   提交里被删掉。
+3. **必须做第 4 层验收**（见下），只做声明/文件/产物三层会漏掉纯功能性的删除。
+
 #### 合并上游版本后：零缺失的强制验收
 
-**死命令：每次合并上游新版本，编译和启动通过都不算完成。必须先做三层比对，
-确认没有任何声明、文件、产物缺失，才允许部署。**
+**死命令：每次合并上游新版本，编译和启动通过都不算完成。必须先做四层比对，
+确认没有任何声明、文件、产物、功能缺失，才允许部署。**
 
 背景（2026-11-29 合并 2.2.2）：`CMakeLists.txt` 有 21 处声明在合并中被整段覆盖
 而不报错——12 个着色器定义、6 处 `add_dependencies`、1 个 `add_test`、
@@ -368,7 +384,40 @@ done < /tmp/sh.txt
 **如果第 3 层出现 MISSING，几乎一定是第 1 层的 `add_dependencies` 漏了**
 ——target 定义了但没人要求构建。
 
-**三层全绿才能进入部署。** 任何一层有缺失，先补再谈编译。
+**第 4 层 · 功能级（必做，最容易漏）**
+
+前三层只看得到「构建系统里登记了什么」，看不到「某个用户功能被上游悄悄删掉了」。
+定制功能的删除通常是零信号的：编译过、启动正常、日志干净。
+
+逐条检查 [CUSTOM-FEATURES.md](CUSTOM-FEATURES.md) 的「载体」列，**后端符号和 QML 入口
+都要在**：
+
+```bash
+# 后端符号还在吗
+grep -rl "BilibiliResolver" include/ src/ | wc -l            # 应 ≥ 4
+grep -c "fgAutoMultiplier" include/veyra/ui/QmlPlayerBridge.h # 应 ≥ 2
+grep -rl "hudLock" include/ src/ | wc -l                     # 应 ≥ 2
+
+# QML 入口还在吗
+grep -rl "自动选择倍率" qml/Veyra/ | wc -l                    # 应 = 2（专业页 + 节点页）
+grep -rl "HUD 自动锁定" qml/Veyra/ | wc -l                    # 应 ≥ 1
+grep -rl "双语" qml/Veyra/ | wc -l                            # 应 ≥ 2
+```
+
+更稳的做法是和**上一个能用的定制分支**做符号级对比，而不是只看绝对数量：
+
+```bash
+# 合并前分支 vs 当前：Q_PROPERTY / 公开方法 / QML objectName 的差集
+git show <旧定制分支>:include/veyra/ui/QmlPlayerBridge.h \
+  | grep -oE "Q_PROPERTY\([A-Za-z]+ [a-zA-Z]+" | sort -u > /tmp/a.txt
+grep -oE "Q_PROPERTY\([A-Za-z]+ [a-zA-Z]+" include/veyra/ui/QmlPlayerBridge.h | sort -u > /tmp/b.txt
+comm -23 /tmp/a.txt /tmp/b.txt      # 必须为空，或每一项都能解释成「上游改名/重组」
+```
+
+**差集里出现任何一项，先判断它是「上游改名/重组」还是「真的没了」。**
+判断不了就问用户，不要默认接受。
+
+**四层全绿才能进入部署。** 任何一层有缺失，先补再谈编译。
 
 ### 3. 构建
 
