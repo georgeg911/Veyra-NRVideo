@@ -1058,11 +1058,29 @@ VPage {
                         }
                         VRow {
                             label: qsTr("弹幕字号")
-                            hint: qsTr("弹幕文字相对默认大小的比例")
+                            hint: qsTr("相对默认大小的百分比；字号也会随画面高度自动放大，4K 全屏不再显得小")
                             VSeg {
                                 objectName: "set-bili-danmaku-scale"
-                                options: [{ id: "75", label: qsTr("小") }, { id: "100", label: qsTr("中") }, { id: "125", label: qsTr("大") }]
-                                current: String(veyra.preferences.danmakuScale === undefined ? 100 : veyra.preferences.danmakuScale)
+                                // 档位从 3 个扩到 7 个，与「字幕大小」保持一致：
+                                // 原来只有 小/中/大 三档（75/100/125），越过 125% 就没有更
+                                // 大的选项了，而 4K 下弹幕本来就偏小。
+                                // 7 tiers matching the subtitle-size row: the old 75/100/125
+                                // trio had nothing above 125% while danmaku already looked
+                                // small on a 4K panel.
+                                readonly property int scale: veyra.preferences.danmakuScale === undefined ? 100 : veyra.preferences.danmakuScale
+                                options: [{ id: "75", label: qsTr("75%") }, { id: "90", label: qsTr("90%") },
+                                          { id: "100", label: qsTr("100%") }, { id: "110", label: qsTr("110%") },
+                                          { id: "125", label: qsTr("125%") }, { id: "150", label: qsTr("150%") },
+                                          { id: "200", label: qsTr("200%") }]
+                                // 就近吸附：手动改过数值时 current 不能落空，否则指示器消失。
+                                current: {
+                                    var best = 100, dist = 1e9
+                                    for (var i = 0; i < options.length; ++i) {
+                                        var d = Math.abs(Number(options[i].id) - scale)
+                                        if (d < dist) { dist = d; best = Number(options[i].id) }
+                                    }
+                                    return String(best)
+                                }
                                 onPicked: id => veyra.setPreference("danmakuScale", Number(id))
                             }
                         }
