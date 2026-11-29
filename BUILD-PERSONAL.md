@@ -2,12 +2,13 @@
 
 **English** · [中文](#中文)
 
-This document describes how this branch (`custom/2.2.0`) was built. It is written for
+This document describes how this branch (`local/2.2.2-merge`, baseline tag
+`custom-2.2.2`) was built. It is written for
 reproducibility — if the original machine is gone, this is what you need to rebuild it.
 
-> This is a **personal fork**, not an upstream branch. See [PERSONAL-FORK.md](PERSONAL-FORK.md)
-> for what it changes, and `HANDOFF.md` / `MY_WORK.md` for current state and working notes
-> (both local-only, excluded by `.gitignore`).
+> This is a **personal fork**, not an upstream branch. See
+> [CUSTOM-FEATURES.md](CUSTOM-FEATURES.md) for what it changes and the merge-acceptance
+> checklist.
 
 ---
 
@@ -52,7 +53,7 @@ MSVC toolchain in ways that are painful to diagnose.
 call "<VS>\VC\Auxiliary\Build\vcvars64.bat"
 cmake -S <src> -B <build> -G Ninja ^
   -DCMAKE_BUILD_TYPE=Release ^
-  -DCMAKE_PREFIX_PATH="<Qt 6.8.3 msvc2022_64>" ^
+  -DCMAKE_PREFIX_PATH="D:\Program Files\Qt\6.8.3\msvc2022_64" ^
   -DVEYRA_FFMPEG_ROOT=<ffmpeg shared root> ^
   -DVEYRA_LIBDOVI_ROOT=<src>/deps/libdovi ^
   -DVEYRA_ENABLE_LIBDOVI=ON ^
@@ -68,7 +69,7 @@ cmake -S <src> -B <build> -G Ninja ^
   -DVEYRA_FIDELITYFX_ROOT=<src>/third_party_local/amd/FidelityFX-SDK/sdk ^
   -DVEYRA_FIDELITYFX2_ROOT=<src>/third_party_local/amd/FidelityFX-SDK-2.3.0/Kits/FidelityFX ^
   -DVEYRA_CUDA_DRIVER_INCLUDE_DIR=<src>/third_party_local/nvidia/Optical_Flow_SDK_5.0.7/NvOFFRUC/NvOFFRUCSample/cudart_header ^
-  -DVEYRA_DISPLAY_VERSION=2.2.0
+  -DVEYRA_DISPLAY_VERSION=2.2.2
 ```
 
 ### Three flags you must not omit
@@ -262,11 +263,11 @@ launcher pointing at a stale binary, and the UI you see will not match the code 
 
 ## 中文
 
-本文档说明分支 `custom/2.2.0` 是怎么构建出来的，目的是**可复现**——如果原机器没了，
+本文档说明分支 `local/2.2.2-merge`（基线 tag `custom-2.2.2`）是怎么构建出来的，目的是**可复现**——如果原机器没了，
 照这个能重新构建出来。
 
-> 这是**个人定制分支**，不是上游分支。改了什么见 [PERSONAL-FORK.md](PERSONAL-FORK.md)；
-> 当前状态与工作笔记见 `HANDOFF.md` / `MY_WORK.md`（这两份只在本机，被 `.gitignore` 排除）。
+> 这是**个人定制分支**，不是上游分支。改了什么、合并上游时怎么验收，
+> 见 [CUSTOM-FEATURES.md](CUSTOM-FEATURES.md)。
 
 ### 1. 环境要求
 
