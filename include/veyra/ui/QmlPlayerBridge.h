@@ -59,6 +59,10 @@ class QmlPlayerBridge : public QObject {
     // is the submit rate below (with its 1% low).
     // Automatic FG and Dolby Vision: automatic frame-generation multiplier and
     // the Dolby Vision follow / P7 composite switches.
+    // Custom: restored from 2.2.1. Automatic frame-generation multiplier; 2.2.2
+    // dropped it in commit e3894c21.
+    Q_PROPERTY(bool fgAutoMultiplierEnabled READ fgAutoMultiplier WRITE setFgAutoMultiplier NOTIFY settingsChanged)
+    Q_PROPERTY(bool fgAutoMultiplierAvailable READ fgAutoMultiplierAvailable NOTIFY settingsChanged)
     Q_PROPERTY(bool doviFollow READ doviFollow WRITE setDoviFollow NOTIFY settingsChanged)
     Q_PROPERTY(bool doviP7Compose READ doviP7Compose WRITE setDoviP7Compose NOTIFY settingsChanged)
     Q_PROPERTY(bool doviFollowAverage READ doviFollowAverage WRITE setDoviFollowAverage NOTIFY settingsChanged)
@@ -1594,6 +1598,12 @@ public:
     Q_INVOKABLE void refreshComponentList();
 
     void showFormatBadge(const engine::PlayerSnapshot& snapshot);
+
+    // Custom: restored from 2.2.1 (automatic FG multiplier).
+    void maybeApplyFgAutoMultiplier();
+    void setFgAutoMultiplier(bool value);
+    bool fgAutoMultiplierAvailable() const;
+    bool fgAutoMultiplier() const;
 
 
     bool doviFollow() const;

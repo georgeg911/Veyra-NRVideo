@@ -726,6 +726,9 @@ struct QmlPlayerBridge::Impl {
     int aspectMode = 0, aspectApplied = 0;
     int adaptivePreservation = 87, adaptiveZoom = 0;
     uint64_t aspectSession = 0;
+    // Custom: restored from 2.2.1. Which session the automatic FG multiplier has
+    // already decided for, so a re-open re-decides but playback never re-runs it.
+    uint64_t fgAutoSession = 0;
     std::jthread gpuSampler;                 // joined before gpuUtil goes away
     std::filesystem::path prefsFile() const { return dataDir / L"qml-preferences.v1.json"; }
     // The file exists but was not read (locked by antivirus/OneDrive, or damaged):

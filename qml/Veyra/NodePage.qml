@@ -1711,6 +1711,20 @@ VPage {
                     VSwitch { objectName: "node-vfg-auto-regulate"; checked: veyra.vfgAutoRegulate; onToggled: checked => veyra.vfgAutoRegulate = checked }
                 }
                 VRow {
+                    objectName: "node-fg-auto-multiplier"
+                    label: qsTr("自动选择倍率")
+                    visible: veyra.fgAutoMultiplierAvailable
+                    hint: veyra.fgAutoMultiplierEnabled
+                          ? qsTr("按源帧率和输出上限自动选档；源帧率超过上限时关闭补帧")
+                          : qsTr("关闭时按手动选的倍率 · 默认关闭")
+                    hintBelow: veyra.fgAutoMultiplierEnabled
+                    VSwitch {
+                        objectName: "node-fg-auto-multiplier-switch"
+                        checked: veyra.fgAutoMultiplierEnabled
+                        onToggled: checked => veyra.fgAutoMultiplierEnabled = checked
+                    }
+                }
+                VRow {
                     label: qsTr("自适应倍率")
                     visible: veyra.fgMultiplier > 2 && (veyra.fgBackendName === "dlss" || veyra.fgBackendName === "anr" || veyra.fgBackendName === "vfg")
                     hint: qsTr("把所选倍率当上限，按游戏实时帧率逐对选用最接近目标帧率（输出上限或屏幕刷新率）的倍率，游戏掉帧时输出仍保持平稳；不重建补帧 · 默认关闭")

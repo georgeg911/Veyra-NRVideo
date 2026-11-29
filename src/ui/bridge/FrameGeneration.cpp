@@ -471,4 +471,135 @@ void QmlPlayerBridge::applyPresentation() {
 }
 
 
+
+// --- automatic FG multiplier (custom, restored from 2.2.1) --------------------
+//
+// 2.2.2 removed this in commit e3894c21 (a HUD/live-caption change) leaving an
+// inert `reservedMultiplierFlag` placeholder, so the feature vanished without any
+// note. Restored here: when the switch is on, the multiplier is the largest legal
+// step whose output still fits the cap instead of a fixed user value; when the
+// source already reaches the cap, frame generation is switched off for that
+// session. Decided once per session - changing it mid-playback rebuilds the GPU
+// graph and stalls for about two seconds.
+
+// Target rate: the resolved cap when one is configured, otherwise the display's
+// reported refresh. Works before a source is open (requested values) and after the
+// engine has resolved them (effective values).
+namespace {
+double fgAutoTargetRate(const engine::PresentationSettings& effective,
+                        const engine::PresentationSettings& requested,
+                        double reportedRefreshHz) {
+    if (effective.outputRate == engine::OutputRateMode::Custom ||
+        effective.outputRate == engine::OutputRateMode::FollowDisplay)
+        return effective.customFps;
+    if (requested.outputRate == engine::OutputRateMode::Custom)
+        return requested.customFps;
+    if (requested.outputRate == engine::OutputRateMode::FollowDisplay)
+        return requested.customFps > 0.01 ? requested.customFps : reportedRefreshHz;
+    return reportedRefreshHz;
+}
+} // namespace
+
+bool QmlPlayerBridge::fgAutoMultiplierAvailable() const {
+    const auto backend = settings().frameGenerationBackend;
+    return backend == engine::FrameGenerationBackend::Dlss ||
+           backend == engine::FrameGenerationBackend::Vfg;
+}
+
+bool QmlPlayerBridge::fgAutoMultiplier() const { return impl_->chain.fgAutoMultiplier; }
+
+void QmlPlayerBridge::setFgAutoMultiplier(bool value) {
+    if (!fgAutoMultiplierAvailable()) {
+        if (value) emit notice(tr("自动倍率只支持 DLSS 帧生成和 NVIDIA VFG"), true);
+        return;
+    }
+    if (impl_->chain.fgAutoMultiplier == value) return;
+    const auto before = impl_->chain.fgAutoMultiplier;
+    impl_->chain.fgAutoMultiplier = value;
+    // Both chains: currentSession() reads activeRuntime(), which is acceptedChain in
+    // node mode; changing only `chain` made persistSession() take its early return.
+    impl_->acceptedChain.fgAutoMultiplier = value;
+    if (!impl_->revalidate(true)) {
+        const auto error = impl_->validation.message;
+        impl_->chain.fgAutoMultiplier = before;
+        impl_->acceptedChain.fgAutoMultiplier = before;
+        impl_->revalidate();
+        emit notice(uiText(error), true); return;
+    }
+    // Turning it on needs a usable step; never overwrite a specific pick, so switching
+    // the automatic mode back off keeps the user's own choice.
+    if (value && impl_->chain.fgMultiplier < 2) impl_->chain.fgMultiplier = 2;
+    // Re-enabling must decide again: fgAutoSession records "already decided for this
+    // session", and leaving it set made toggling off/on a no-op (measured 2026-10-24).
+    if (value) impl_->fgAutoSession = 0;
+    veyra::log::info("ui-fg-auto", std::format("auto={} backend={} multiplier={}{}",
+        value, engine::frameGenerationBackendName(settings().frameGenerationBackend), impl_->chain.fgMultiplier,
+        value ? " (session decision reset)" : " (author-default multiplier logic)"));
+    emit settingsChanged(); emitChainChanged();
+}
+
+void QmlPlayerBridge::maybeApplyFgAutoMultiplier() {
+    const auto& s = impl_->snapshot;
+    if (!s.running || s.sessionId == 0) return;
+    // Decided once per session; a new session re-decides.
+    if (impl_->fgAutoSession == s.sessionId) return;
+    if (!impl_->chain.fgAutoMultiplier) { impl_->fgAutoSession = s.sessionId; return; }
+    const auto backend = settings().frameGenerationBackend;
+    if (!fgAutoMultiplierAvailable()) { impl_->fgAutoSession = s.sessionId; return; }
+    // Only a missing node gives up. A node that exists but is disabled must still be
+    // decided: the previous source may have turned generation off by this very rule,
+    // and the next lower-rate source has to be able to switch it back on.
+    const auto* node = impl_->chain.firstOf(engine::EffectType::FrameGeneration);
+    if (!node) { impl_->fgAutoSession = s.sessionId; return; }
+
+    const double targetFps = fgAutoTargetRate(s.presentationEffective, s.presentationEffective,
+                                              s.displayFgRefreshHz);
+    if (!(targetFps > 0.01)) {
+        veyra::log::info("fg-auto", std::format("waiting for a target rate cap={} refresh={:.3f}",
+            int(s.presentationEffective.outputRate), s.displayFgRefreshHz));
+        return;
+    }
+    const double sourceFps = s.nominalSourceFps;
+    if (!(sourceFps > 0.01)) {
+        veyra::log::info("fg-auto", std::format("waiting for source rate target={:.3f}", targetFps));
+        return;
+    }
+
+    impl_->fgAutoSession = s.sessionId;
+    const int before = fgMultiplier();
+    const uint64_t session = s.sessionId;
+
+    // At or above the cap: an extra generated picture cannot add a refresh.
+    if (sourceFps >= targetFps / engine::kDisplayFgFitTolerance) {
+        veyra::log::info("fg-auto", std::format("session={} backend={} source={:.3f} target={:.3f} chosen=off previous={} (source at/above the cap: frame generation off)",
+            session, engine::frameGenerationBackendName(backend), sourceFps, targetFps, before));
+        QTimer::singleShot(0, this, [this, session] {
+            if (impl_->snapshot.sessionId != session) return;
+            if (!impl_->chain.fgAutoMultiplier) return;
+            veyra::log::info("fg-auto", std::format("turning frame generation off session={}", session));
+            setFgMultiplier(1);
+        });
+        return;
+    }
+
+    const unsigned ceiling = unsigned(std::clamp(fgMaxMultiplier(), 2, 8));
+    const unsigned wanted = engine::displayFgAutoMultiplier(backend, sourceFps, targetFps, ceiling);
+    if (wanted == 0) {
+        veyra::log::info("fg-auto", std::format("no usable step backend={} source={:.3f} target={:.3f} ceiling={} (multiplier kept)",
+            engine::frameGenerationBackendName(backend), sourceFps, targetFps, ceiling));
+        return;
+    }
+    const int target = int(wanted);
+    veyra::log::info("fg-auto", std::format("session={} backend={} source={:.3f} target={:.3f} ceiling={} chosen={} previous={}",
+        session, engine::frameGenerationBackendName(backend), sourceFps, targetFps, ceiling, target, before));
+    if (before == target && node->enabled) return;
+    QTimer::singleShot(0, this, [this, session, target] {
+        if (impl_->snapshot.sessionId != session) return;
+        if (!impl_->chain.fgAutoMultiplier) return;
+        veyra::log::info("fg-auto", std::format("applying {}X session={}", target, session));
+        setFgMultiplier(target);
+    });
+}
+
 } // namespace veyra::ui
+

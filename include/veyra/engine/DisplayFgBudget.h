@@ -24,6 +24,11 @@ namespace veyra::engine {
 //      surplus waits or is dropped, so suggest turning generation off.
 inline constexpr double kDisplayFgFitTolerance=1.02;
 inline constexpr double kDisplayFgFillRatio=0.97;
+// Custom: restored from 2.2.1. 2.2.2 dropped the「自动选择倍率」feature (commit
+// e3894c21 deleted fgAutoMultiplier from the UI, bridge and engine while doing
+// unrelated HUD/caption work), so these two constants went with it.
+inline constexpr unsigned kDisplayFgMultiplierCeiling=8;
+inline constexpr double kDisplayFgAutoCloseAbove=2.0/3.0;
 
 // Multipliers the user can pick for the backend (fgMultiplierChoices: XeSS
 // stops at 4X, FSR offers 2X only). Lower values than an accepted request
@@ -40,6 +45,37 @@ constexpr bool displayFgMultiplierSelectable(FrameGenerationBackend backend,unsi
     case FrameGenerationBackend::Rife: return multiplier==2||multiplier==3;
     }
     return false;
+}
+
+// 返回 0 = 帧率未知/无可用档位（调用方保持原档），1 = 关闭补帧，其余为倍率。
+//
+// 选档规则（用户 2026-10-24 定稿）：在自身可行档位里取「够得着 need 的最小档」，
+// 即让源帧率 × 倍率 刚好打满输出上限；后端没有该档时向上取。不额外做"省 GPU"的
+// 降档 —— 24/100 该给 5X（120 帧，超出 20 帧由上限裁掉），100/240 该给 3X，
+// 都是公式的自然结果，用户也明确要求这两格按公式走。
+//
+// Custom: restored from 2.2.1 (see the note above kDisplayFgMultiplierCeiling).
+inline unsigned displayFgAutoMultiplier(FrameGenerationBackend backend,double contentFps,double targetFps,unsigned ceiling=kDisplayFgMultiplierCeiling){
+    if(!std::isfinite(contentFps)||!std::isfinite(targetFps)||contentFps<=0||targetFps<=0||ceiling<2)return 0;
+    // 源帧率本身已达/超过上限：补帧没有增益，关闭。
+    if(contentFps>=targetFps/kDisplayFgFitTolerance)return 1;
+    const double doubled=contentFps*2.0;
+    // 连 2X 都放不进上限：只有源帧率远低于上限时才值得补，否则关掉
+    // （补了多半是被裁掉的帧，白耗 GPU）。
+    if(displayFgMultiplierSelectable(backend,2)&&doubled>targetFps*kDisplayFgFitTolerance){
+        if(contentFps>targetFps*kDisplayFgAutoCloseAbove)return 1;
+        return 2u;
+    }
+    const auto need=unsigned(std::ceil(targetFps/(contentFps*kDisplayFgFitTolerance)-1e-9));
+    unsigned best=0;
+    for(unsigned m=2;m<=ceiling&&m<=kDisplayFgMultiplierCeiling;++m){
+        if(!displayFgMultiplierSelectable(backend,m))continue;
+        best=m;                 // 递增遍历，最后一个可行档即最大可用档
+        if(m>=need)return m;    // 第一个够得着 need 的档即最小够用档
+    }
+    // 没有档位够得到 need（例如 DLSS 上限 6 对 24fps/200 上限）：取最大可用档，
+    // 输出上限仍会把多出来的帧裁回目标值。
+    return best;
 }
 
 // 0 = no suggestion, 1 = turn generation off, otherwise a lower multiplier.

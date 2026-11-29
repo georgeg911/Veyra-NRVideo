@@ -930,7 +930,10 @@ std::string PresetLibrary::encodeEntries(const std::vector<PresetEntry>& entries
           << e.fg.multiplier << ' ' << int(e.fg.backend) << ' ' << int(e.audioSync) << ' ' << e.audioOffsetMs << ' '
           << e.chain.nodeCount << ' ' << int(e.chain.mode) << ' ' << e.chain.fgMultiplier << ' '
           << (e.chain.fgStrictAdmission ? 1 : 0) << ' ';
-        if(version>=22)o<<0 /* retired automatic multiplier slot */<<' ';
+        // Custom: restored from 2.2.1. 2.2.2 replaced this with a fixed 0 and
+        // labelled it a retired slot; the v22 layout still has the field, so the
+        // flag can ride along without a version bump.
+        if(version>=22)o<<(e.chain.fgAutoMultiplier ? 1 : 0)<<' ';
         if(version>=7)o<<e.fg.vfgQuality<<' ';
         for (uint32_t i = 0; i < e.chain.nodeCount; ++i) {
             const auto& n = e.chain.nodes[i];
@@ -1021,6 +1024,7 @@ bool PresetLibrary::parse(const std::string& data, std::vector<PresetEntry>& out
         if(version>=22){
             int autoFg=0;
             if(!(in>>autoFg)||autoFg<0||autoFg>1){error=L"预设库自动倍率字段损坏";return false;}
+            e.chain.fgAutoMultiplier=autoFg!=0;
         }
         if(version>=7&&!(in>>e.fg.vfgQuality)){error=L"预设库 VFG 质量字段损坏";return false;}
         if(fgBackend<0||fgBackend>(version>=25?7:version>=7?6:3)){error=L"预设库补帧后端无效";return false;}
